@@ -199,7 +199,10 @@ data class PaymentDetails(
 sealed interface PaymentResult {
     data class Success(val customerInfo: CustomerInfo) : PaymentResult
 
-    /** Still waiting when the SDK stopped watching. Read [paymentId] later or watch `customerInfoUpdates`. */
+    /**
+     * Still waiting when the SDK stopped watching. [paymentId] is the payment ID, or the subscription ID when a
+     * subscription was bought. Watch `customerInfoUpdates` or call `customerInfo()` later.
+     */
     data class Pending(val paymentId: String) : PaymentResult
 
     /** The customer left the payment page before it finished. */
@@ -209,7 +212,13 @@ sealed interface PaymentResult {
     data class Failed(val status: String) : PaymentResult
 }
 
-internal class ClientPayment(val id: String, val type: String, val status: String, val nextActionType: String, val nextActionUrl: String?)
+internal class ClientPayment(
+    val id: String,
+    val type: String,
+    val nextActionType: String,
+    val nextActionUrl: String?,
+    val entitlementIds: List<String>,
+)
 
 internal fun parsePaymentMethod(o: JSONObject) = PaymentMethod(
     o.getString("method"),
@@ -221,9 +230,7 @@ internal fun parsePaymentMethod(o: JSONObject) = PaymentMethod(
 internal fun parseClientPayment(o: JSONObject) = ClientPayment(
     o.getString("id"),
     o.getString("type"),
-    o.getString("status"),
     o.optJSONObject("next_action")?.getString("type") ?: "none",
     o.optJSONObject("next_action")?.optString("url")?.takeIf { it.isNotEmpty() },
+    o.optJSONArray("entitlement_ids")?.strings().orEmpty(),
 )
-
-internal fun CustomerInfo.grants() = listOf(activeSubscriptions, allPurchasedProductIdentifiers, nonSubscriptionTransactions.map { it.id }, entitlements.active.keys.toList())

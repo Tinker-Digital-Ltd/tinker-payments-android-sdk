@@ -11,6 +11,7 @@ internal class TinkerPay(
     private val identity: Identity,
     private val page: PaymentPage,
     private val customerInfo: suspend () -> CustomerInfo,
+    private val acceptCustomer: suspend (JSONObject) -> CustomerInfo,
 ) {
     private fun requireLogin() {
         if (identity.token == null) throw LoginRequiredError()
@@ -34,15 +35,12 @@ internal class TinkerPay(
         val body = target.put("method", method.method)
         mapOf("phone" to details.phone, "email" to details.email, "name" to details.name, "country" to details.country)
             .forEach { (key, value) -> value?.let { body.put(key, it) } }
-        val before = customerInfo().grants()
-        val payment = parseClientPayment(start(body, UUID.randomUUID().toString()))
-        return settle(activity, payment, before)
+        return settle(activity, parseClientPayment(start(body, UUID.randomUUID().toString())))
     }
 
     suspend fun cancelSubscription(id: String): CustomerInfo {
         requireLogin()
-        api.call("POST", "client/subscriptions/" + java.net.URLEncoder.encode(id, "UTF-8") + "/cancel", JSONObject())
-        return customerInfo()
+        return acceptCustomer(api.call("POST", "client/subscriptions/${encode(id)}/cancel", JSONObject()))
     }
 
     private suspend fun start(body: JSONObject, key: String): JSONObject {
@@ -61,15 +59,11 @@ internal class TinkerPay(
         throw ApiError(202, "PAYMENT_STILL_STARTING", "Tinker is still starting the payment. Check the customer's info before paying again.")
     }
 
-    private suspend fun settle(activity: Activity, payment: ClientPayment, before: List<Any>): PaymentResult {
-        val isSubscription = payment.type == "subscription"
+    private suspend fun settle(activity: Activity, payment: ClientPayment): PaymentResult {
+        val route = if (payment.type == "subscription") "client/subscriptions/${encode(payment.id)}" else "client/payments/${payment.id}"
         val status: suspend () -> String = {
             try {
-                if (isSubscription) {
-                    if (customerInfo().grants() != before) "success" else "pending"
-                } else {
-                    api.call("GET", "client/payments/${payment.id}").getString("status")
-                }
+                api.call("GET", route).getString("status")
             } catch (e: NetworkError) {
                 "pending"
             }
@@ -84,13 +78,12 @@ internal class TinkerPay(
                     }
                 }
             payment.nextActionType == "await_customer" -> watch(status, AWAIT_WAIT_MS, null)
-            isSubscription -> watch(status, SUBSCRIPTION_WAIT_MS, null)
             else -> status().takeIf { it in FINAL }
         }
         return when {
             outcome == null -> PaymentResult.Pending(payment.id)
             outcome == CUSTOMER_LEFT -> PaymentResult.Cancelled
-            outcome in PAID -> PaymentResult.Success(grantedInfo(before))
+            outcome in PAID -> PaymentResult.Success(grantedInfo(payment.entitlementIds))
             else -> PaymentResult.Failed(outcome)
         }
     }
@@ -113,21 +106,22 @@ internal class TinkerPay(
             outcome
         }
 
-    private suspend fun grantedInfo(before: List<Any>): CustomerInfo {
+    private suspend fun grantedInfo(entitlementIds: List<String>): CustomerInfo {
         repeat(REFRESH_ATTEMPTS) {
             val info = customerInfo()
-            if (info.grants() != before) return info
+            if (entitlementIds.all { it in info.entitlements.active }) return info
             delay(RETRY_MS)
         }
         return customerInfo()
     }
 
+    private fun encode(id: String) = java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+
     private companion object {
         const val POLL_MS = 2_500L
         const val RETRY_MS = 1_000L
-        const val REDIRECT_WAIT_MS = 15 * 60_000L
+        const val REDIRECT_WAIT_MS = 10 * 60_000L
         const val AWAIT_WAIT_MS = 2 * 60_000L
-        const val SUBSCRIPTION_WAIT_MS = 30_000L
         const val MAX_START_ATTEMPTS = 5
         const val REFRESH_ATTEMPTS = 4
         const val CUSTOMER_LEFT = "customer_left"
