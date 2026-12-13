@@ -46,6 +46,7 @@ internal class TinkerCore(
     sdkVersion: String,
     transport: HttpTransport,
     private val billing: BillingGateway,
+    page: PaymentPage,
     private val store: KeyValueStore,
     private val scope: CoroutineScope,
     private val log: (String) -> Unit,
@@ -55,6 +56,7 @@ internal class TinkerCore(
         store.get(TOKEN),
     )
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
+    val pay = TinkerPay(api, identity, page, ::customerInfo)
     private val updates = MutableSharedFlow<CustomerInfo>(replay = 1)
     private val purchaseLock = Mutex()
     private var inFlight: CompletableDeferred<PurchaseUpdate>? = null

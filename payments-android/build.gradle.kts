@@ -3,7 +3,7 @@ plugins {
     `maven-publish`
 }
 
-val sdkVersion = "0.1.0"
+val sdkVersion = "0.2.0"
 
 group = "co.ke.tinker"
 version = sdkVersion
@@ -37,6 +37,7 @@ android {
 dependencies {
     api("com.android.billingclient:billing-ktx:9.2.1")
     api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("androidx.browser:browser:1.10.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")

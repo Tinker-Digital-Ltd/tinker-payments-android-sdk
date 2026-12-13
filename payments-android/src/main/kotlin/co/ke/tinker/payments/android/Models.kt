@@ -180,3 +180,50 @@ internal fun parseOfferings(o: JSONObject) = RawOfferings(
         )
     },
 )
+
+/** One input a payment method needs from the customer, sent in [PaymentDetails]. [name] is email, phone, name or country. */
+data class PaymentField(val name: String, val required: Boolean)
+
+/** A way to pay through Tinker Pay. [method] is the code sent to Tinker, for example `checkout` or `mobile_money`. */
+data class PaymentMethod(val method: String, val name: String, val fields: List<PaymentField>, val completes: String)
+
+/** What the customer entered for the method's [PaymentMethod.fields]. */
+data class PaymentDetails(
+    val phone: String? = null,
+    val email: String? = null,
+    val name: String? = null,
+    val country: String? = null,
+)
+
+/** The outcome of [Tinker.pay]. Errors are thrown as [TinkerError]. */
+sealed interface PaymentResult {
+    data class Success(val customerInfo: CustomerInfo) : PaymentResult
+
+    /** Still waiting when the SDK stopped watching. Read [paymentId] later or watch `customerInfoUpdates`. */
+    data class Pending(val paymentId: String) : PaymentResult
+
+    /** The customer left the payment page before it finished. */
+    data object Cancelled : PaymentResult
+
+    /** The payment ended without collecting money; [status] is Tinker's final status, for example `failed` or `expired`. */
+    data class Failed(val status: String) : PaymentResult
+}
+
+internal class ClientPayment(val id: String, val type: String, val status: String, val nextActionType: String, val nextActionUrl: String?)
+
+internal fun parsePaymentMethod(o: JSONObject) = PaymentMethod(
+    o.getString("method"),
+    o.getString("name"),
+    o.getJSONArray("fields").objects { PaymentField(it.getString("name"), it.getBoolean("required")) },
+    o.getString("completes"),
+)
+
+internal fun parseClientPayment(o: JSONObject) = ClientPayment(
+    o.getString("id"),
+    o.getString("type"),
+    o.getString("status"),
+    o.optJSONObject("next_action")?.getString("type") ?: "none",
+    o.optJSONObject("next_action")?.optString("url")?.takeIf { it.isNotEmpty() },
+)
+
+internal fun CustomerInfo.grants() = listOf(activeSubscriptions, allPurchasedProductIdentifiers, nonSubscriptionTransactions.map { it.id }, entitlements.active.keys.toList())

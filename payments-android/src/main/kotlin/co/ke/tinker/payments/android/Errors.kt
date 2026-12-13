@@ -35,6 +35,19 @@ class ProductUnavailableError(val productId: String) :
 class NothingToReplaceError(val productId: String) :
     TinkerError("No active Play purchase of '$productId' to replace. Check that the customer owns it with this Google account.")
 
+/** Tinker Pay needs an identified customer. */
+class LoginRequiredError : TinkerError("Tinker Pay needs a signed-in customer. Call Tinker.logIn(customerToken) first.")
+
+/** The merchant keeps digital products on store billing in native apps. */
+class UseStoreBillingError : TinkerError(
+    "This product must be bought with Tinker.purchase inside the app, or the merchant must allow Tinker Pay for digital products " +
+        "in Purchase rules in the Tinker dashboard.",
+)
+
+/** Wallet payment methods (Apple Pay, Google Pay) are not supported by this SDK version. */
+class WalletNotSupportedError(val method: String) :
+    TinkerError("The wallet method '$method' is not supported yet. Offer a method from Tinker.paymentMethods(), which leaves wallets out.")
+
 internal fun billingCodeName(code: Int) = when (code) {
     Code.SERVICE_TIMEOUT -> "SERVICE_TIMEOUT"
     Code.FEATURE_NOT_SUPPORTED -> "FEATURE_NOT_SUPPORTED"

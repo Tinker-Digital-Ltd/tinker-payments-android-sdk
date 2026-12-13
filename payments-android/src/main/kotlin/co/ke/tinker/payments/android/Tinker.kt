@@ -2,6 +2,8 @@ package co.ke.tinker.payments.android
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +51,7 @@ object Tinker {
             override fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
         }
         core = TinkerCore(
-            publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), store, scope, log,
+            publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(), store, scope, log,
         ).also { it.start() }
     }
 
@@ -92,9 +94,38 @@ object Tinker {
         replacementMode: ReplacementMode = ReplacementMode.WITH_TIME_PRORATION,
     ): PurchaseResult = core().purchase(activity, pkg, replacing, replacementMode)
 
+    /** The Tinker Pay methods for [currency] (ISO 4217) and optionally [country] (ISO 3166 alpha-2). Needs [logIn]. Wallet methods are left out. */
+    suspend fun paymentMethods(currency: String, country: String? = null): List<PaymentMethod> =
+        core().pay.paymentMethods(currency, country)
+
+    /**
+     * Pays for [pkg] through Tinker Pay with one of [paymentMethods]; needs [logIn]. For `redirect` methods it opens
+     * the payment page in a Custom Tab, for `await_customer` methods (mobile money) the customer confirms on their phone.
+     * Digital goods in the app are sold with [purchase] instead.
+     */
+    suspend fun pay(activity: Activity, pkg: Package, method: PaymentMethod, details: PaymentDetails = PaymentDetails()): PaymentResult =
+        core().pay.pay(activity, packageTarget(pkg), method, details)
+
+    /** Like [pay], for a Tinker product ID. */
+    suspend fun pay(activity: Activity, productId: String, method: PaymentMethod, details: PaymentDetails = PaymentDetails()): PaymentResult =
+        core().pay.pay(activity, productTarget(productId), method, details)
+
+    /** Cancels a Tinker-billed subscription at the period end. A Play subscription answers `STORE_BILLED_SUBSCRIPTION`: use [showManageSubscriptions]. */
+    suspend fun cancelSubscription(subscriptionId: String): CustomerInfo = core().pay.cancelSubscription(subscriptionId)
+
+    /** Opens Play's subscription management, for [pkg]'s subscription when given. */
+    fun showManageSubscriptions(activity: Activity, pkg: Package? = null) {
+        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(manageSubscriptionsUrl(pkg, activity.packageName))))
+    }
+
     /** Sends the purchases Play lists for the Google account to Tinker. */
     suspend fun restorePurchases(): CustomerInfo = core().restorePurchases()
 
     /** Emits whenever the customer's info changes, including purchases made outside [purchase]. */
     val customerInfoUpdates: Flow<CustomerInfo> = flow { emitAll(core().customerInfoUpdates) }
+}
+
+internal fun manageSubscriptionsUrl(pkg: Package?, packageName: String): String {
+    val sku = pkg?.product?.playProductId?.takeIf { pkg.product.isSubscription }?.let { splitPlayId(it).first }
+    return "https://play.google.com/store/account/subscriptions?package=$packageName" + (sku?.let { "&sku=$it" } ?: "")
 }
