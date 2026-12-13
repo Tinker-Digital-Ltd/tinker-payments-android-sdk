@@ -1,0 +1,358 @@
+package co.ke.tinker.payments.android
+
+import android.app.Activity
+import com.android.billingclient.api.BillingClient.BillingResponseCode
+import com.android.billingclient.api.Purchase
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class TinkerCoreTest {
+    private val activity = Activity()
+
+    private suspend fun Harness.package_(identifier: String): Package {
+        billing.available = playCatalog()
+        return core.offerings().current!!.packages.first { it.identifier == identifier }
+    }
+
+    @Test
+    fun splitsCombinedProductIds() {
+        assertEquals("member" to "monthly", splitPlayId("member:monthly"))
+        assertEquals("member" to null, splitPlayId("member"))
+        assertEquals("coins_100" to null, splitPlayId("coins_100"))
+    }
+
+    @Test
+    fun picksTheBaseOfferOfTheBasePlan() {
+        assertSame(monthlyOffer, pickOffer(listOf(promoOffer, monthlyOffer, annualOffer), "monthly"))
+        assertSame(promoOffer, pickOffer(listOf(promoOffer, annualOffer), "monthly"))
+        assertNull(pickOffer(listOf(monthlyOffer), "weekly"))
+        assertSame(monthlyOffer, pickOffer(listOf(monthlyOffer), null))
+    }
+
+    @Test
+    fun customerInfoIsCachedAndServedOffline() = runTest {
+        val h = Harness(eagerScope())
+        val online = h.core.customerInfo()
+        h.transport.offline = true
+        assertEquals(online, h.core.customerInfo())
+
+        val restarted = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.store, eagerScope()) {}
+        assertEquals(online, restarted.customerInfo())
+    }
+
+    @Test
+    fun offlineWithoutCacheIsANetworkError() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.offline = true
+        try {
+            h.core.customerInfo()
+            fail()
+        } catch (e: NetworkError) {
+        }
+    }
+
+    @Test
+    fun customerInfoUpdatesEmitsEachNewInfo() = runTest {
+        val h = Harness(eagerScope())
+        h.core.customerInfo()
+        assertEquals("6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11", h.core.customerInfoUpdates.first().appAccountToken)
+    }
+
+    @Test
+    fun entitlementsAndAttributes() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("GET client/entitlements/pro", 200, fixture("entitlement_pro.json"))
+        h.transport.on("GET client/customer", 200, fixture("customer_pro.json"))
+        h.transport.on("POST client/attributes", 200, fixture("customer_pro.json"))
+        assertFalse(h.core.entitlement("pro").isActive)
+        assertTrue(h.core.isEntitled("pro"))
+        assertFalse(h.core.isEntitled("gold"))
+        h.core.setAttributes(mapOf("plan_hint" to "annual", "nickname" to null))
+        val attributes = h.transport.bodyOf("POST client/attributes").getJSONObject("attributes")
+        assertEquals("annual", attributes.getString("plan_hint"))
+        assertTrue(attributes.isNull("nickname"))
+    }
+
+    @Test
+    fun offeringsCarryPlayPricesAndFlagMissingProducts() = runTest {
+        val h = Harness(eagerScope())
+        val offerings = h.package_("monthly").let { h.core.offerings() }
+        val packages = offerings.current!!.packages.associateBy { it.identifier }
+
+        assertEquals("KES 50.00", packages.getValue("monthly").formattedPrice)
+        assertEquals("token-monthly", packages.getValue("monthly").offerToken)
+        assertEquals("KES 500.00", packages.getValue("annual").formattedPrice)
+        assertEquals("KES 20.00", packages.getValue("coins").formattedPrice)
+        assertTrue(packages.getValue("monthly").isAvailable)
+        assertFalse(packages.getValue("web_only").isAvailable)
+        assertEquals(listOf(listOf("pro"), listOf("coins_100")), h.billing.queriedIds.last().toList())
+    }
+
+    @Test
+    fun aBasePlanPlayDoesNotKnowIsUnavailable() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.available = mapOf("pro" to StoreProduct(null, listOf(monthlyOffer)), "coins_100" to playCatalog().getValue("coins_100"))
+        val packages = h.core.offerings().current!!.packages.associateBy { it.identifier }
+        assertTrue(packages.getValue("monthly").isAvailable)
+        assertFalse(packages.getValue("annual").isAvailable)
+    }
+
+    @Test
+    fun offeringsReportFoundAndMissingOncePerSet() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.available = mapOf("pro" to StoreProduct(null, listOf(monthlyOffer)))
+        h.core.offerings()
+        h.core.offerings()
+        advanceUntilIdle()
+
+        val report = h.transport.bodyOf("POST client/store_products")
+        assertEquals(1, h.transport.requestsTo("POST client/store_products").size)
+        assertEquals("PLAY_STORE", report.getString("store"))
+        assertEquals(listOf("pro:monthly"), report.getJSONArray("found").let { a -> List(a.length()) { a.getString(it) } })
+        assertEquals(listOf("coins_100", "pro:annual"), report.getJSONArray("missing").let { a -> List(a.length()) { a.getString(it) } })
+    }
+
+    @Test
+    fun aFailingProductReportNeverFailsTheCaller() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/store_products", 429, """{"success":false,"error":{"code":"RATE_LIMIT_EXCEEDED","message":"slow down"}}""")
+        h.billing.available = playCatalog()
+        h.core.offerings()
+        advanceUntilIdle()
+        assertEquals(1, h.transport.requestsTo("POST client/store_products").size)
+    }
+
+    @Test
+    fun offeringsStillReturnWhenBillingIsUnavailable() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.unavailableCode = BillingResponseCode.BILLING_UNAVAILABLE
+        val packages = h.core.offerings().current!!.packages
+        advanceUntilIdle()
+        assertEquals(4, packages.size)
+        assertTrue(packages.none { it.isAvailable })
+        assertTrue(h.transport.requestsTo("POST client/store_products").isEmpty())
+    }
+
+    @Test
+    fun purchasePostsBeforeReturningSuccessAndNeverAcknowledges() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-abc", "pro")))
+
+        val result = h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+
+        assertTrue(result is PurchaseResult.Success)
+        assertEquals(true, (result as PurchaseResult.Success).customerInfo.entitlements.active.containsKey("pro"))
+        val launch = h.billing.launches.single()
+        assertEquals("token-monthly", launch.offerToken)
+        assertEquals("6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11", launch.accountId)
+        assertNull(launch.replacement)
+        val body = h.transport.bodyOf("POST client/purchases")
+        assertEquals("PLAY_STORE", body.getString("store"))
+        assertEquals("tok-abc", body.getString("purchase_token"))
+        assertEquals("pro:monthly", body.getString("store_product_id"))
+        assertEquals("default", body.getString("presented_offering_id"))
+        val paths = h.transport.requests.map { it.url.substringAfter("/v1/") }.toSet()
+        assertTrue(paths.all { it in setOf("client/customer", "client/offerings", "client/purchases", "client/store_products") })
+    }
+
+    @Test
+    fun oneTimeProductsPostThePlainProductId() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("coins")
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-coins", "coins_100")))
+        h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+        assertEquals("coins_100", h.transport.bodyOf("POST client/purchases").getString("store_product_id"))
+        assertEquals("token-coins", h.billing.launches.single().offerToken)
+    }
+
+    @Test
+    fun userCancelPostsNothing() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        val result = h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+        assertEquals(PurchaseResult.UserCancelled, result)
+        assertTrue(h.transport.requestsTo("POST client/purchases").isEmpty())
+    }
+
+    @Test
+    fun pendingPurchaseIsPostedAndReturnedAsPending() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-p", "pro", Purchase.PurchaseState.PENDING)))
+        val result = h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+        assertEquals(PurchaseResult.Pending, result)
+        assertEquals("tok-p", h.transport.bodyOf("POST client/purchases").getString("purchase_token"))
+    }
+
+    @Test
+    fun failedPostSurfacesTheBackendError() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-x", "pro")))
+        h.transport.on("POST client/purchases", 404, """{"success":false,"error":{"code":"STORE_PRODUCT_NOT_FOUND","message":"No product"}}""")
+        try {
+            h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: ApiError) {
+            assertEquals("STORE_PRODUCT_NOT_FOUND", e.code)
+        }
+    }
+
+    @Test
+    fun unavailableProductNamesTheProductAndWhatToCheck() = runTest {
+        val h = Harness(eagerScope())
+        val webOnly = h.package_("web_only")
+        try {
+            h.core.purchase(activity, webOnly, null, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: ProductUnavailableError) {
+            assertTrue(e.message!!.contains("licence tester"))
+        }
+
+        val unavailable = Harness(eagerScope()).let { it.core.offerings().current!!.packages.first { p -> p.identifier == "monthly" } }
+        try {
+            h.core.purchase(activity, unavailable, null, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: ProductUnavailableError) {
+            assertEquals("pro:monthly", e.productId)
+            assertTrue(e.message!!.contains("'pro:monthly'"))
+            assertTrue(e.message!!.contains("testing track"))
+        }
+    }
+
+    @Test
+    fun billingFailuresExplainThemselves() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.launchCode = BillingResponseCode.DEVELOPER_ERROR
+        try {
+            h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: BillingUnavailableError) {
+            assertEquals(BillingResponseCode.DEVELOPER_ERROR, e.responseCode)
+            assertTrue(e.message!!.contains("DEVELOPER_ERROR"))
+            assertTrue(e.message!!.contains("signing key"))
+        }
+    }
+
+    @Test
+    fun replacingPassesTheOldPurchaseTokenAndMode() = runTest {
+        val h = Harness(eagerScope())
+        val annual = h.package_("annual")
+        val monthly = h.core.offerings().current!!.packages.first { it.identifier == "monthly" }
+        h.billing.owned = listOf(purchase("tok-old", "pro", acknowledged = true))
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-new", "pro")))
+
+        h.core.purchase(activity, annual, monthly, ReplacementMode.CHARGE_PRORATED_PRICE)
+
+        val replacement = h.billing.launches.single().replacement!!
+        assertEquals("tok-old", replacement.oldPurchaseToken)
+        assertEquals(ReplacementMode.CHARGE_PRORATED_PRICE.value, replacement.mode)
+        assertEquals("token-annual", h.billing.launches.single().offerToken)
+        assertEquals("pro:annual", h.transport.bodyOf("POST client/purchases").getString("store_product_id"))
+    }
+
+    @Test
+    fun replacingWithoutAnOwnedPurchaseFailsBeforeLaunching() = runTest {
+        val h = Harness(eagerScope())
+        val annual = h.package_("annual")
+        val monthly = h.core.offerings().current!!.packages.first { it.identifier == "monthly" }
+        try {
+            h.core.purchase(activity, annual, monthly, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: NothingToReplaceError) {
+            assertEquals("pro", e.productId)
+        }
+        assertTrue(h.billing.launches.isEmpty())
+    }
+
+    @Test
+    fun restoreSendsOwnedPurchasesWithCombinedIds() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.owned = listOf(
+            purchase("tok-1", "coins_100"),
+            purchase("tok-2", "pro"),
+            purchase("tok-3", "pro", Purchase.PurchaseState.PENDING),
+        )
+        h.core.restorePurchases()
+        val body = h.transport.bodyOf("POST client/purchases/restore")
+        assertEquals("PLAY_STORE", body.getString("store"))
+        val purchases = body.getJSONArray("purchases")
+        assertEquals(2, purchases.length())
+        assertEquals("tok-1", purchases.getJSONObject(0).getString("purchase_token"))
+        assertEquals("coins_100", purchases.getJSONObject(0).getString("store_product_id"))
+        assertEquals("pro:monthly", purchases.getJSONObject(1).getString("store_product_id"))
+    }
+
+    @Test
+    fun restoreWithNothingOwnedJustRefreshesTheCustomer() = runTest {
+        val h = Harness(eagerScope())
+        h.core.restorePurchases()
+        assertTrue(h.transport.requestsTo("POST client/purchases/restore").isEmpty())
+        assertEquals(1, h.transport.requestsTo("GET client/customer").size)
+    }
+
+    @Test
+    fun startingConnectsBilling() = runTest {
+        val h = Harness(eagerScope())
+        h.core.start()
+        assertTrue(h.billing.started)
+    }
+
+    @Test
+    fun onConnectPostsOnlyUnacknowledgedPurchases() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.owned = listOf(
+            purchase("tok-done", "coins_100", acknowledged = true),
+            purchase("tok-open", "coins_100"),
+            purchase("tok-wait", "pro", Purchase.PurchaseState.PENDING),
+        )
+        h.billing.onConnected()
+        advanceUntilIdle()
+        val tokens = h.transport.requestsTo("POST client/purchases").map { org.json.JSONObject(it.body!!).getString("purchase_token") }
+        assertEquals(h.logs.toString(), listOf("tok-open", "tok-wait"), tokens)
+        assertEquals(null, h.transport.bodyOf("POST client/purchases").optString("presented_offering_id", null))
+    }
+
+    @Test
+    fun onConnectFailuresAreSwallowedAndRetriedOnTheNextConnection() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/purchases", 502, """{"success":false,"error":{"code":"STORE_UNAVAILABLE","message":"try again"}}""")
+        h.billing.owned = listOf(purchase("tok-open", "coins_100"))
+        h.billing.onConnected()
+        advanceUntilIdle()
+        h.billing.onConnected()
+        advanceUntilIdle()
+        assertEquals(2, h.transport.requestsTo("POST client/purchases").size)
+    }
+
+    @Test
+    fun purchasesCompletedOutsideTheCallArePostedAndEmitted() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.onPurchasesUpdated(PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-ext", "coins_100"))))
+        advanceUntilIdle()
+        assertEquals("tok-ext", h.transport.bodyOf("POST client/purchases").getString("purchase_token"))
+        assertEquals("user_42", h.core.customerInfoUpdates.first().externalCustomerId)
+    }
+
+    @Test
+    fun anAmbiguousBasePlanTriesEachMappedCandidate() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/purchases", 400, fixture("error_mismatch.json"))
+        h.transport.then("POST client/purchases", 200, fixture("customer_pro.json"))
+        h.billing.owned = listOf(purchase("tok-sub", "pro"))
+        h.billing.onConnected()
+        advanceUntilIdle()
+        val ids = h.transport.requestsTo("POST client/purchases").map { org.json.JSONObject(it.body!!).getString("store_product_id") }
+        assertEquals(listOf("pro:monthly", "pro:annual"), ids)
+    }
+}

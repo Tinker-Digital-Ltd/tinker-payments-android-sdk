@@ -1,0 +1,78 @@
+{
+  "success": true,
+  "data": {
+    "current_offering_identifier": "default",
+    "experiment": null,
+    "offerings": [
+      {
+        "identifier": "default",
+        "display_name": "Default",
+        "metadata": null,
+        "packages": [
+          {
+            "identifier": "monthly",
+            "billing_period": "monthly",
+            "product": {
+              "id": "7b0f8c3a-1111-4a2b-9c3d-000000000001",
+              "type": "subscription",
+              "name": "Pro monthly",
+              "price": 50,
+              "currency": "KES",
+              "access_period": null,
+              "store_product_ids": { "PLAY_STORE": "pro:monthly" },
+              "is_active": true,
+              "created_at": "2026-04-01T00:00:00Z"
+            }
+          },
+          {
+            "identifier": "annual",
+            "billing_period": "annual",
+            "product": {
+              "id": "7b0f8c3a-1111-4a2b-9c3d-000000000002",
+              "type": "subscription",
+              "name": "Pro annual",
+              "price": 500,
+              "currency": "KES",
+              "access_period": null,
+              "store_product_ids": { "PLAY_STORE": "pro:annual" },
+              "is_active": true,
+              "created_at": "2026-04-01T00:00:00Z"
+            }
+          },
+          {
+            "identifier": "coins",
+            "billing_period": null,
+            "product": {
+              "id": "7b0f8c3a-1111-4a2b-9c3d-000000000003",
+              "type": "one_time",
+              "name": "100 coins",
+              "price": 20,
+              "currency": "KES",
+              "access_period": null,
+              "product_type": "consumable",
+              "store_product_ids": { "PLAY_STORE": "coins_100" },
+              "is_active": true,
+              "created_at": "2026-04-01T00:00:00Z"
+            }
+          },
+          {
+            "identifier": "web_only",
+            "billing_period": null,
+            "product": {
+              "id": "7b0f8c3a-1111-4a2b-9c3d-000000000004",
+              "type": "one_time",
+              "name": "Web only",
+              "price": 10,
+              "currency": "KES",
+              "access_period": "P7D",
+              "product_type": "non_consumable",
+              "store_product_ids": {},
+              "is_active": true,
+              "created_at": "2026-04-01T00:00:00Z"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

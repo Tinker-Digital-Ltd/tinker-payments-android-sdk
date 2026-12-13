@@ -1,0 +1,43 @@
+{
+  "success": true,
+  "data": {
+    "external_customer_id": "user_42",
+    "aliases": ["$anonymous:6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11"],
+    "first_seen": "2026-05-01T10:00:00Z",
+    "management_url": null,
+    "entitlements": {
+      "active": {
+        "pro": {
+          "identifier": "pro",
+          "is_active": true,
+          "will_renew": true,
+          "period_type": "NORMAL",
+          "store": "PLAY_STORE",
+          "product_identifier": "pro:monthly",
+          "latest_purchase_date": "2026-05-01T10:05:00Z",
+          "original_purchase_date": "2026-05-01T10:05:00Z",
+          "expiration_date": "2026-06-01T10:05:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        }
+      },
+      "all": {}
+    },
+    "active_subscriptions": ["pro:monthly"],
+    "all_purchased_product_identifiers": ["pro:monthly"],
+    "latest_expiration_date": "2026-06-01T10:05:00Z",
+    "non_subscription_transactions": [
+      {
+        "id": "GPA.1",
+        "product_identifier": "coins_100",
+        "purchase_date": "2026-05-02T09:00:00Z",
+        "store": "PLAY_STORE",
+        "is_sandbox": true
+      }
+    ],
+    "attributes": { "plan_hint": "annual", "nickname": null },
+    "app_account_token": "0b2f3c1e-7a44-5c1d-8f6e-1d2c3b4a5e6f"
+  }
+}

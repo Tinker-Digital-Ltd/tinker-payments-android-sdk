@@ -1,0 +1,5 @@
+{
+  "success": false,
+  "error": { "code": "TOKEN_INVALID", "message": "The customer token is invalid or expired" },
+  "meta": { "request_id": "req_10" }
+}

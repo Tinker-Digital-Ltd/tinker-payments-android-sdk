@@ -1,0 +1,18 @@
+{
+  "success": true,
+  "data": {
+    "identifier": "pro",
+    "is_active": false,
+    "will_renew": false,
+    "period_type": "NORMAL",
+    "store": null,
+    "product_identifier": null,
+    "latest_purchase_date": null,
+    "original_purchase_date": null,
+    "expiration_date": null,
+    "grace_period_expiration_date": null,
+    "unsubscribe_detected_at": null,
+    "billing_issue_detected_at": null,
+    "is_sandbox": true
+  }
+}

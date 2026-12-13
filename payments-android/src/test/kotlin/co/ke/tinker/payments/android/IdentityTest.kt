@@ -1,0 +1,88 @@
+package co.ke.tinker.payments.android
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class IdentityTest {
+    private val anonymousFormat = Regex("^\\\$anonymous:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    @Test
+    fun anonymousIdIsCreatedOnceAndPersisted() = runTest {
+        val first = Harness(eagerScope())
+        first.core.customerInfo()
+        val id = first.transport.requests.single().headers["X-Anonymous-Id"]!!
+        assertTrue(anonymousFormat.matches(id))
+
+        val second = TinkerCore("pk_test_abc", null, "0.1.0", first.transport, first.billing, first.store, eagerScope()) {}
+        second.customerInfo()
+        assertEquals(id, first.transport.requests.last().headers["X-Anonymous-Id"])
+    }
+
+    @Test
+    fun logInMergesAndThenUsesOnlyTheToken() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/login", 200, fixture("customer_pro.json"))
+        h.transport.on("GET client/customer", 200, fixture("customer_pro.json"))
+        val anonymousId = h.store.get("anonymous_id")!!
+
+        val info = h.core.logIn("tok-1")
+        assertEquals("user_42", info.externalCustomerId)
+        val login = h.transport.requestsTo("POST client/login").single().headers
+        assertEquals("Bearer tok-1", login["Authorization"])
+        assertEquals(anonymousId, login["X-Anonymous-Id"])
+        assertEquals("tok-1", h.store.get("customer_token"))
+
+        h.core.customerInfo()
+        val after = h.transport.requestsTo("GET client/customer").single().headers
+        assertEquals("Bearer tok-1", after["Authorization"])
+        assertFalse(after.containsKey("X-Anonymous-Id"))
+    }
+
+    @Test
+    fun failedLogInKeepsTheAnonymousCustomer() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/login", 401, fixture("error_token_invalid.json"))
+        try {
+            h.core.logIn("bad")
+            fail()
+        } catch (e: ApiError) {
+            assertEquals("TOKEN_INVALID", e.code)
+        }
+        assertNull(h.store.get("customer_token"))
+        h.core.customerInfo()
+        assertTrue(h.transport.requestsTo("GET client/customer").single().headers.containsKey("X-Anonymous-Id"))
+    }
+
+    @Test
+    fun logOutStartsANewAnonymousCustomer() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/login", 200, fixture("customer_pro.json"))
+        val before = h.store.get("anonymous_id")
+        h.core.logIn("tok-1")
+        h.core.logOut()
+
+        val after = h.store.get("anonymous_id")
+        assertNotEquals(before, after)
+        assertNull(h.store.get("customer_token"))
+        assertNull(h.store.get("customer_info"))
+        h.core.customerInfo()
+        val headers = h.transport.requestsTo("GET client/customer").single().headers
+        assertEquals(after, headers["X-Anonymous-Id"])
+        assertFalse(headers.containsKey("Authorization"))
+    }
+
+    @Test
+    fun aStoredTokenSurvivesARestart() = runTest {
+        val h = Harness(eagerScope())
+        h.store.put("customer_token", "tok-stored")
+        val core = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.store, eagerScope()) {}
+        core.customerInfo()
+        assertEquals("Bearer tok-stored", h.transport.requests.last().headers["Authorization"])
+    }
+}

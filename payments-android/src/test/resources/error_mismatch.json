@@ -1,0 +1,9 @@
+{
+  "success": false,
+  "error": {
+    "code": "STORE_PRODUCT_MISMATCH",
+    "message": "The purchase is for another base plan",
+    "details": {}
+  },
+  "meta": { "request_id": "req_9", "timestamp": "2026-05-01T10:00:00Z", "environment": "sandbox" }
+}

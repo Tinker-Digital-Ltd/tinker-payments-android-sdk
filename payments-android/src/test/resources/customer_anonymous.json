@@ -1,0 +1,17 @@
+{
+  "success": true,
+  "data": {
+    "external_customer_id": "$anonymous:6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11",
+    "aliases": [],
+    "first_seen": "2026-05-01T10:00:00Z",
+    "management_url": null,
+    "entitlements": { "active": {}, "all": {} },
+    "active_subscriptions": [],
+    "all_purchased_product_identifiers": [],
+    "latest_expiration_date": null,
+    "non_subscription_transactions": [],
+    "attributes": {},
+    "app_account_token": "6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11"
+  },
+  "meta": { "request_id": "req_1" }
+}
