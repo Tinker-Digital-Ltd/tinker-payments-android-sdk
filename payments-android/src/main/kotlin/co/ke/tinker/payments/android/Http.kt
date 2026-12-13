@@ -38,6 +38,8 @@ internal class UrlConnectionTransport : HttpTransport {
     }
 }
 
+internal class Reply(val status: Int, val data: JSONObject)
+
 internal class Identity(var anonymousId: String, var token: String?, var tokenProvider: (suspend () -> String)? = null)
 
 internal class ApiClient(
@@ -49,27 +51,37 @@ internal class ApiClient(
     private val log: (String) -> Unit,
     private val onTokenRefreshed: (String) -> Unit = {},
 ) {
+    suspend fun call(method: String, path: String, body: JSONObject? = null, login: Boolean = false): JSONObject =
+        execute(method, path, body, login).data
+
     /**
-     * Returns the envelope's `data`. [login] sends the anonymous ID next to the token.
+     * Returns the envelope's `data` with the HTTP status. [login] sends the anonymous ID next to the token.
      * An identified customer's 401 asks the token provider for a new token once and retries once.
      */
-    suspend fun call(method: String, path: String, body: JSONObject? = null, login: Boolean = false): JSONObject = try {
-        send(method, path, body, login)
+    suspend fun execute(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        login: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Reply = try {
+        send(method, path, body, login, extraHeaders)
     } catch (e: ApiError) {
         val provider = identity.tokenProvider
         if (e.httpStatus != 401 || identity.token == null || provider == null) throw e
         val token = provider()
         identity.token = token
         onTokenRefreshed(token)
-        send(method, path, body, login)
+        send(method, path, body, login, extraHeaders)
     }
 
-    private suspend fun send(method: String, path: String, body: JSONObject?, login: Boolean): JSONObject {
+    private suspend fun send(method: String, path: String, body: JSONObject?, login: Boolean, extraHeaders: Map<String, String>): Reply {
         val headers = mutableMapOf(
             "X-Public-Key" to publicKey,
             "X-Tinker-SDK" to "android/$sdkVersion",
             "Accept" to "application/json",
         )
+        headers += extraHeaders
         if (body != null) headers["Content-Type"] = "application/json"
         identity.token?.let { headers["Authorization"] = "Bearer $it" }
         if (identity.token == null || login) headers["X-Anonymous-Id"] = identity.anonymousId
@@ -81,7 +93,7 @@ internal class ApiClient(
             throw NetworkError(e)
         }
         log("$method $path -> ${response.status}")
-        return decode(response)
+        return Reply(response.status, decode(response))
     }
 
     private fun decode(response: HttpResponse): JSONObject {
