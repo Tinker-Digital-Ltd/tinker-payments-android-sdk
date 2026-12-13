@@ -51,6 +51,16 @@ afterEvaluate {
                 groupId = "co.ke.tinker"
                 artifactId = "payments-android"
                 version = sdkVersion
+                pom {
+                    name.set("Tinker Payments Android SDK")
+                    url.set("https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk")
+                    licenses {
+                        license {
+                            name.set("MIT License")
+                            url.set("https://opensource.org/licenses/MIT")
+                        }
+                    }
+                }
             }
         }
     }
