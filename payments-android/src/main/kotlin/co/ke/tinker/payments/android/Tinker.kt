@@ -1,0 +1,94 @@
+package co.ke.tinker.payments.android
+
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+
+/**
+ * Tinker Payments for Google Play Billing.
+ *
+ * ```
+ * Tinker.configure(this, "pk_test_...")
+ * val offerings = Tinker.offerings()
+ * val result = Tinker.purchase(activity, offerings.current!!.packages.first())
+ * if (Tinker.isEntitled("pro")) unlock()
+ * ```
+ */
+object Tinker {
+    @Volatile
+    private var core: TinkerCore? = null
+
+    private fun core() = core ?: throw NotConfiguredError()
+
+    /**
+     * Call once in `Application.onCreate`. Creates an anonymous customer on first run, connects to Google Play
+     * and starts listening for purchases. Later calls are ignored.
+     *
+     * @param baseUrl overrides the API address, for example `http://10.0.2.2:8080` for a backend on the host of an emulator.
+     * @param logLevel defaults to [LogLevel.DEBUG] in debuggable builds and [LogLevel.OFF] otherwise.
+     */
+    @Synchronized
+    fun configure(context: Context, publicKey: String, baseUrl: String? = null, logLevel: LogLevel? = null) {
+        if (core != null) return
+        require(publicKey.startsWith("pk_")) { "publicKey must start with pk_" }
+        val app = context.applicationContext
+        val debuggable = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val log: (String) -> Unit =
+            if ((logLevel ?: if (debuggable) LogLevel.DEBUG else LogLevel.OFF) == LogLevel.DEBUG) { message -> Log.d("Tinker", message) } else { _ -> }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val prefs = app.getSharedPreferences("tinker_payments", Context.MODE_PRIVATE)
+        val store = object : KeyValueStore {
+            override fun get(key: String) = prefs.getString(key, null)
+            override fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
+        }
+        core = TinkerCore(
+            publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), store, scope, log,
+        ).also { it.start() }
+    }
+
+    /**
+     * Identifies the customer with a token your server issued and merges the anonymous customer into it.
+     * Call it again at each app start, because tokens expire. Call [logOut] before logging in another customer.
+     */
+    suspend fun logIn(customerToken: String): CustomerInfo = core().logIn(customerToken)
+
+    /** Forgets the token and starts a new anonymous customer. */
+    fun logOut() = core().logOut()
+
+    /** The customer's info from Tinker; the last known value when offline. */
+    suspend fun customerInfo(): CustomerInfo = core().customerInfo()
+
+    suspend fun entitlement(identifier: String): EntitlementStatus = core().entitlement(identifier)
+
+    suspend fun isEntitled(identifier: String): Boolean = core().isEntitled(identifier)
+
+    /** The offerings with Play's price for each package. A package Play did not return has `isAvailable == false`. */
+    suspend fun offerings(): CustomerOfferings = core().offerings()
+
+    /** Sets customer attributes; a null value removes the attribute. */
+    suspend fun setAttributes(attributes: Map<String, String?>): CustomerInfo = core().setAttributes(attributes)
+
+    /**
+     * Opens the Play purchase sheet for [pkg] and reports the purchase to Tinker, which verifies and acknowledges it.
+     * @param replacing the package the customer owns now, to switch plans.
+     */
+    suspend fun purchase(
+        activity: Activity,
+        pkg: Package,
+        replacing: Package? = null,
+        replacementMode: ReplacementMode = ReplacementMode.WITH_TIME_PRORATION,
+    ): PurchaseResult = core().purchase(activity, pkg, replacing, replacementMode)
+
+    /** Sends the purchases Play lists for the Google account to Tinker. */
+    suspend fun restorePurchases(): CustomerInfo = core().restorePurchases()
+
+    /** Emits whenever the customer's info changes, including purchases made outside [purchase]. */
+    val customerInfoUpdates: Flow<CustomerInfo> = flow { emitAll(core().customerInfoUpdates) }
+}
