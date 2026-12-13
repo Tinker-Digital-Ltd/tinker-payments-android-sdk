@@ -14,7 +14,7 @@ dependencies {
 }
 ```
 
-Version 0.1.0 is published to Maven local only: run `./gradlew :payments-android:publishToMavenLocal` in this repository.
+Version 0.1.0 is published to Maven local only: clone `https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk` and run `./gradlew :payments-android:publishToMavenLocal`.
 
 ## Quick start
 
@@ -36,7 +36,12 @@ Tinker.logIn(token)   // merges the anonymous customer into this one
 Tinker.logOut()       // starts a new anonymous customer
 ```
 
-Call `logIn` again at each app start, since tokens expire. Call `logOut` before logging in another user. `Tinker.setAttributes(mapOf("plan_hint" to "annual"))` stores attributes on a customer that has a token.
+Call `logIn` again at each app start, since tokens expire. Or pass a provider, which the SDK calls again once when Tinker answers 401, before retrying the request:
+
+```kotlin
+Tinker.logIn { myServer.fetchCustomerToken() }
+```
+ Call `logOut` before logging in another user. `Tinker.setAttributes(mapOf("plan_hint" to "annual"))` stores attributes on a customer that has a token.
 
 ## Reading access
 
@@ -104,10 +109,13 @@ Steps: create the products and base plans in Play Console and make them active, 
 
 ## Limits
 
-- A Play purchase names its subscription but not its base plan. If several base plans of one subscription are mapped in Tinker, the SDK reports purchases it did not start itself by trying each mapped base plan; `restorePurchases` uses the first.
 - Tinker Pay payment methods and paywalls are not part of this version.
 - Purchases are made with the subscription's base-plan offer; promotional offers are not selected.
 - Dates in `CustomerInfo` are ISO-8601 strings.
+
+## Licence
+
+MIT, see `LICENSE`.
 
 ## Sample
 
