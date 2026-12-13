@@ -1,1 +1,12 @@
-{"success": true, "data": {"operation_id": "op_1", "execution_status": "running", "retry_allowed": true}}
+{
+  "success": true,
+  "data": {
+    "operation_id": "d8dd9f18-a492-4268-9c74-6c0da2cb95fa",
+    "execution_status": "executing",
+    "retry_allowed": false
+  },
+  "meta": {
+    "timestamp": "2026-01-15T10:00:01Z",
+    "environment": "PRODUCTION"
+  }
+}

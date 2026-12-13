@@ -19,8 +19,7 @@ class PaymentsTest {
     private suspend fun loggedIn(h: Harness): Harness {
         h.transport.on("POST client/login", 200, fixture("customer_anonymous.json"))
         h.core.logIn("tok-1")
-        h.transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))
-        h.transport.then("GET client/customer", 200, fixture("customer_pro.json"))
+        h.transport.on("GET client/customer", 200, fixture("customer_pro.json"))
         return h
     }
 
@@ -216,18 +215,75 @@ class PaymentsTest {
         assertEquals(1, h.transport.requestsTo("POST client/payments").size)
     }
 
+    private val subscriptionRoute = "GET client/subscriptions/50a26ef2-07f1-474b-8d00-7a5eec861d83"
+
+    private fun Harness.subscriptionStatuses(vararg bodies: String) {
+        transport.on(subscriptionRoute, 200, bodies.first())
+        bodies.drop(1).forEach { transport.then(subscriptionRoute, 200, it) }
+    }
+
     @Test
-    fun subscriptionsAreFollowedThroughCustomerInfo() = runTest {
+    fun subscriptionsArePolledOnTheirOwnRoute() = runTest {
         val h = loggedIn(Harness(eagerScope()))
         h.transport.on("POST client/payments", 201, fixture("payment_subscription.json"))
-        h.transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))
-        h.transport.then("GET client/customer", 200, fixture("customer_anonymous.json"))
-        h.transport.then("GET client/customer", 200, fixture("customer_pro.json"))
+        h.subscriptionStatuses(fixture("subscription_status_success.json"))
 
         val result = h.core.pay.pay(activity, target, checkout, PaymentDetails())
 
         assertEquals("user_42", (result as PaymentResult.Success).customerInfo.externalCustomerId)
         assertTrue(h.transport.requests.none { it.url.contains("client/payments/") })
+        assertEquals(1, h.transport.requestsTo("GET client/customer").size)
+    }
+
+    @Test
+    fun aSubscriptionWithARedirectOpensThePageAndWaitsForSuccess() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 201, fixture("subscription_redirect.json"))
+        h.subscriptionStatuses(fixture("subscription_status_pending.json"), fixture("subscription_status_success.json"))
+        assertTrue(h.core.pay.pay(activity, target, checkout, PaymentDetails()) is PaymentResult.Success)
+        assertEquals(listOf("https://checkout.example.test/authorize/1"), h.page.opened)
+    }
+
+    @Test
+    fun failedAndExpiredSubscriptionsAreFailures() = runTest {
+        for (status in listOf("failed", "expired")) {
+            val h = loggedIn(Harness(eagerScope()))
+            h.transport.on("POST client/payments", 201, fixture("subscription_redirect.json"))
+            h.subscriptionStatuses(fixture("subscription_status_$status.json"))
+            assertEquals(PaymentResult.Failed(status), h.core.pay.pay(activity, target, checkout, PaymentDetails()))
+        }
+    }
+
+    @Test
+    fun aSubscriptionStillPendingAfterTenMinutesIsPendingWithItsId() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 201, fixture("subscription_redirect.json"))
+        h.subscriptionStatuses(fixture("subscription_status_pending.json"))
+        val result = h.core.pay.pay(activity, target, checkout, PaymentDetails())
+        assertEquals(PaymentResult.Pending("50a26ef2-07f1-474b-8d00-7a5eec861d83"), result)
+        assertTrue(testScheduler.currentTime in 600_000L..605_000L)
+    }
+
+    @Test
+    fun buyingSomethingAlreadyOwnedReturnsAtOnce() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 201, fixture("payment_subscription.json"))
+        h.subscriptionStatuses(fixture("subscription_status_success.json"))
+        h.core.pay.pay(activity, target, checkout, PaymentDetails())
+        assertEquals(1, h.transport.requestsTo("GET client/customer").size)
+        assertEquals(0, testScheduler.currentTime)
+    }
+
+    @Test
+    fun successWaitsBrieflyUntilTheEntitlementIsActive() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 201, fixture("payment_redirect.json"))
+        h.statuses(success)
+        h.transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))
+        h.transport.then("GET client/customer", 200, fixture("customer_pro.json"))
+        val result = h.core.pay.pay(activity, target, checkout, PaymentDetails())
+        assertEquals("pro", (result as PaymentResult.Success).customerInfo.entitlements.active.keys.single())
+        assertEquals(2, h.transport.requestsTo("GET client/customer").size)
     }
 
     @Test
@@ -240,13 +296,15 @@ class PaymentsTest {
     }
 
     @Test
-    fun cancelSubscriptionPostsAndRefreshesTheCustomer() = runTest {
+    fun cancelSubscriptionUsesTheResponseBodyInOneRequest() = runTest {
         val h = loggedIn(Harness(eagerScope()))
-        h.transport.on("POST client/subscriptions/50a26ef2/cancel", 200, fixture("cancel_ok.json"))
+        val requestsBefore = h.transport.requests.size
+        h.transport.on("POST client/subscriptions/50a26ef2/cancel", 200, fixture("cancel_customer.json"))
         val info = h.core.pay.cancelSubscription("50a26ef2")
-        assertEquals(1, h.transport.requestsTo("POST client/subscriptions/50a26ef2/cancel").size)
-        assertEquals("Bearer tok-1", h.transport.requests.first { it.url.endsWith("/cancel") }.headers["Authorization"])
-        assertEquals("6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11", info.appAccountToken)
+        assertEquals(1, h.transport.requests.size - requestsBefore)
+        assertEquals("Bearer tok-1", h.transport.requests.last().headers["Authorization"])
+        assertEquals("user_1", info.externalCustomerId)
+        assertEquals(false, info.entitlements.active.getValue("pro").willRenew)
     }
 
     @Test

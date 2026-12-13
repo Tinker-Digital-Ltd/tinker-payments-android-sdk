@@ -95,7 +95,7 @@ val methods = Tinker.paymentMethods("KES", country = "KE")      // wallets are l
 val mobileMoney = methods.first { it.method == "mobile_money" }
 when (val result = Tinker.pay(activity, pkg, mobileMoney, PaymentDetails(phone = "254712345678"))) {
     is PaymentResult.Success -> unlock(result.customerInfo)
-    is PaymentResult.Pending -> showPending(result.paymentId)   // still waiting when the SDK stopped watching
+    is PaymentResult.Pending -> showPending(result.paymentId)   // still waiting; the ID is the subscription ID for a subscription
     PaymentResult.Cancelled -> Unit                              // the customer left the payment page
     is PaymentResult.Failed -> showFailed(result.status)         // failed, expired, blocked, ...
 }
