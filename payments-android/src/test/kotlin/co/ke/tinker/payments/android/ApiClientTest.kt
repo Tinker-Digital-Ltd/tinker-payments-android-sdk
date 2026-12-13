@@ -12,7 +12,7 @@ class ApiClientTest {
     private val transport = FakeTransport()
     private val identity = Identity("\$anonymous:6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11", null)
     private val logs = mutableListOf<String>()
-    private val api = ApiClient("https://sandbox-api.tinkerpayments.com/v1/", "pk_test_abc", "0.1.0", transport, identity) { logs += it }
+    private val api = ApiClient("https://sandbox-api.tinkerpayments.com/v1/", "pk_test_abc", "0.1.0", transport, identity, log = { logs += it })
 
     @Test
     fun baseUrlFollowsTheKey() {

@@ -38,7 +38,7 @@ internal class UrlConnectionTransport : HttpTransport {
     }
 }
 
-internal class Identity(var anonymousId: String, var token: String?)
+internal class Identity(var anonymousId: String, var token: String?, var tokenProvider: (suspend () -> String)? = null)
 
 internal class ApiClient(
     private val baseUrl: String,
@@ -47,9 +47,24 @@ internal class ApiClient(
     private val transport: HttpTransport,
     private val identity: Identity,
     private val log: (String) -> Unit,
+    private val onTokenRefreshed: (String) -> Unit = {},
 ) {
-    /** Returns the envelope's `data`. [login] sends the anonymous ID next to the token. */
-    suspend fun call(method: String, path: String, body: JSONObject? = null, login: Boolean = false): JSONObject {
+    /**
+     * Returns the envelope's `data`. [login] sends the anonymous ID next to the token.
+     * An identified customer's 401 asks the token provider for a new token once and retries once.
+     */
+    suspend fun call(method: String, path: String, body: JSONObject? = null, login: Boolean = false): JSONObject = try {
+        send(method, path, body, login)
+    } catch (e: ApiError) {
+        val provider = identity.tokenProvider
+        if (e.httpStatus != 401 || identity.token == null || provider == null) throw e
+        val token = provider()
+        identity.token = token
+        onTokenRefreshed(token)
+        send(method, path, body, login)
+    }
+
+    private suspend fun send(method: String, path: String, body: JSONObject?, login: Boolean): JSONObject {
         val headers = mutableMapOf(
             "X-Public-Key" to publicKey,
             "X-Tinker-SDK" to "android/$sdkVersion",

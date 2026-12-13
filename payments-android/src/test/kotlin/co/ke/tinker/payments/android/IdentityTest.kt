@@ -85,4 +85,62 @@ class IdentityTest {
         core.customerInfo()
         assertEquals("Bearer tok-stored", h.transport.requests.last().headers["Authorization"])
     }
+
+    private val unauthorized = fixture("error_token_invalid.json")
+
+    @Test
+    fun providerIsCalledOnceOn401AndTheRequestRetried() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/login", 200, fixture("customer_pro.json"))
+        var calls = 0
+        h.core.logIn { "tok-${++calls}" }
+        assertEquals(1, calls)
+        h.transport.on("GET client/customer", 401, unauthorized)
+        h.transport.then("GET client/customer", 200, fixture("customer_pro.json"))
+
+        h.core.customerInfo()
+
+        assertEquals(2, calls)
+        val sent = h.transport.requestsTo("GET client/customer").map { it.headers["Authorization"] }
+        assertEquals(listOf("Bearer tok-1", "Bearer tok-2"), sent)
+        assertEquals("tok-2", h.store.get("customer_token"))
+    }
+
+    @Test
+    fun aSecond401IsNotRetried() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/login", 200, fixture("customer_pro.json"))
+        var calls = 0
+        h.core.logIn { "tok-${++calls}" }
+        h.transport.on("GET client/customer", 401, unauthorized)
+        try {
+            h.core.customerInfo()
+            fail()
+        } catch (e: ApiError) {
+            assertEquals(401, e.httpStatus)
+        }
+        assertEquals(2, calls)
+        assertEquals(2, h.transport.requestsTo("GET client/customer").size)
+    }
+
+    @Test
+    fun aFixedTokenIsNotRefreshedAndAnonymousCustomersAreNotRetried() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("GET client/customer", 401, unauthorized)
+        try {
+            h.core.customerInfo()
+            fail()
+        } catch (e: ApiError) {
+        }
+        assertEquals(1, h.transport.requestsTo("GET client/customer").size)
+
+        h.transport.on("POST client/login", 200, fixture("customer_pro.json"))
+        h.core.logIn("fixed")
+        try {
+            h.core.customerInfo()
+            fail()
+        } catch (e: ApiError) {
+        }
+        assertEquals(2, h.transport.requestsTo("GET client/customer").size)
+    }
 }

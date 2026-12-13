@@ -59,6 +59,12 @@ object Tinker {
      */
     suspend fun logIn(customerToken: String): CustomerInfo = core().logIn(customerToken)
 
+    /**
+     * Like [logIn] with a token, but [tokenProvider] is called again, once, when Tinker answers 401 for the
+     * identified customer; the request is then retried once.
+     */
+    suspend fun logIn(tokenProvider: suspend () -> String): CustomerInfo = core().logIn(tokenProvider)
+
     /** Forgets the token and starts a new anonymous customer. */
     fun logOut() = core().logOut()
 
