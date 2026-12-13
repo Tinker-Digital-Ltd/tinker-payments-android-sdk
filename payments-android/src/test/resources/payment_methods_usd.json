@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "data": {
+    "methods": [
+      {"method": "checkout", "name": "Pay online", "fields": [{"name": "email", "required": true}], "completes": "redirect"},
+      {"method": "apple_pay", "name": "Apple Pay", "fields": [], "completes": "wallet"},
+      {"method": "google_pay", "name": "Google Pay", "fields": [], "completes": "wallet"},
+      {"method": "bnpl", "name": "Buy now, pay later", "fields": [{"name": "email", "required": true}, {"name": "country", "required": true}], "completes": "redirect"}
+    ]
+  },
+  "meta": {"timestamp": "2026-01-15T10:00:00Z", "environment": "PRODUCTION"}
+}

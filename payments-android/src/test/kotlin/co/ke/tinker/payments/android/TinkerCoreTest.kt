@@ -44,7 +44,7 @@ class TinkerCoreTest {
         h.transport.offline = true
         assertEquals(online, h.core.customerInfo())
 
-        val restarted = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.store, eagerScope()) {}
+        val restarted = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.page, h.store, eagerScope()) {}
         assertEquals(online, restarted.customerInfo())
     }
 

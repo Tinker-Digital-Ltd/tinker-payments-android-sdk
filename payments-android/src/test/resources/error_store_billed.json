@@ -1,0 +1,8 @@
+{
+  "success": false,
+  "error": {
+    "code": "STORE_BILLED_SUBSCRIPTION",
+    "message": "This subscription is billed by the App Store or Google Play; open the store's subscription management to cancel it"
+  },
+  "meta": {"timestamp": "2026-01-15T10:00:05Z", "environment": "PRODUCTION"}
+}

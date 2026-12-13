@@ -3,6 +3,7 @@ package co.ke.tinker.payments.android
 import android.app.Activity
 import com.android.billingclient.api.BillingClient.BillingResponseCode
 import com.android.billingclient.api.Purchase
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -33,7 +34,9 @@ internal class FakeTransport : HttpTransport {
         if (offline) throw IOException("offline")
         val key = "${request.method} ${request.url.substringAfter("/v1/")}"
         val queue = routes[key] ?: error("No route for $key")
-        return if (queue.size > 1) queue.removeFirst() else queue.first()
+        val response = if (queue.size > 1) queue.removeFirst() else queue.first()
+        if (response.status == -1) throw IOException("connection lost")
+        return response
     }
 }
 
@@ -91,12 +94,30 @@ internal fun playCatalog() = mapOf(
     "coins_100" to StoreProduct(null, listOf(Offer(null, null, "token-coins", "KES 20.00"))),
 )
 
+internal class FakeSession : PageSession {
+    override val returned = CompletableDeferred<Unit>()
+    var finished = 0
+    override fun finish() {
+        finished++
+    }
+}
+
+internal class FakePage : PaymentPage {
+    val opened = mutableListOf<String>()
+    val session = FakeSession()
+    override fun open(activity: Activity, url: String): PageSession {
+        opened += url
+        return session
+    }
+}
+
 internal class Harness(scope: CoroutineScope) {
     val transport = FakeTransport()
     val billing = FakeBilling()
+    val page = FakePage()
     val store = MemoryStore()
     val logs = mutableListOf<String>()
-    val core = TinkerCore("pk_test_abc", null, "0.1.0", transport, billing, store, scope) { logs += it }
+    val core = TinkerCore("pk_test_abc", null, "0.2.0", transport, billing, page, store, scope) { logs += it }
 
     init {
         transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))

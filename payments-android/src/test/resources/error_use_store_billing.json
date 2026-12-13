@@ -1,0 +1,8 @@
+{
+  "success": false,
+  "error": {
+    "code": "USE_STORE_BILLING",
+    "message": "Digital products in a native app are bought with the App Store or Google Play"
+  },
+  "meta": {"timestamp": "2026-01-15T10:00:05Z", "environment": "PRODUCTION"}
+}
