@@ -1,6 +1,6 @@
 # Tinker Payments Android SDK
 
-Sell in-app purchases with Google Play Billing. The SDK reports each purchase to Tinker, which verifies it, acknowledges it with Google and returns the customer's entitlements. No server code needed.
+Sell in-app purchases with Google Play Billing, or take payments through Tinker Pay (cards, mobile money, bank). The SDK reports each purchase to Tinker, which verifies it, acknowledges it with Google and returns the customer's entitlements. No server code needed.
 
 Requires Android 6.0 (minSdk 23). The Play billing permission comes from the SDK, so your manifest needs no change.
 
@@ -10,11 +10,11 @@ Requires Android 6.0 (minSdk 23). The Play billing permission comes from the SDK
 repositories { mavenLocal(); mavenCentral(); google() }
 
 dependencies {
-    implementation("co.ke.tinker:payments-android:0.1.0")
+    implementation("co.ke.tinker:payments-android:0.2.0")
 }
 ```
 
-Version 0.1.0 is published to Maven local only: clone `https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk` and run `./gradlew :payments-android:publishToMavenLocal`.
+Version 0.2.0 is published to Maven local only: clone `https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk` and run `./gradlew :payments-android:publishToMavenLocal`.
 
 ## Quick start
 
@@ -84,6 +84,27 @@ Sends the purchases Play lists for the signed-in Google account to Tinker.
 
 The SDK listens for Play purchase updates and, each time it connects to Play, reports every purchase that is not acknowledged yet. This covers renewals, pending purchases that completed, and flows interrupted by an app kill or a failed network call.
 
+## Tinker Pay
+
+Use `purchase` for digital goods and subscriptions in the app: Google Play requires its billing for them, and Tinker refuses Tinker Pay for digital products in native apps (`UseStoreBillingError`) unless the merchant allows it in Purchase rules. Use `pay` for what Play rules allow, such as physical goods and services. The SDK never routes between the two.
+
+Tinker Pay needs a signed-in customer (`logIn` first; anonymous customers get `LoginRequiredError`).
+
+```kotlin
+val methods = Tinker.paymentMethods("KES", country = "KE")      // wallets are left out
+val mobileMoney = methods.first { it.method == "mobile_money" }
+when (val result = Tinker.pay(activity, pkg, mobileMoney, PaymentDetails(phone = "254712345678"))) {
+    is PaymentResult.Success -> unlock(result.customerInfo)
+    is PaymentResult.Pending -> showPending(result.paymentId)   // still waiting when the SDK stopped watching
+    PaymentResult.Cancelled -> Unit                              // the customer left the payment page
+    is PaymentResult.Failed -> showFailed(result.status)         // failed, expired, blocked, ...
+}
+```
+
+`method.fields` lists what to collect first (email, phone, name, country) and send in `PaymentDetails`. `pay` also takes a product ID instead of a package. Redirect methods (cards, bank, hosted checkout) open a Custom Tab, or the browser if there is none, and the SDK watches the payment until it is final, then brings the app back. Mobile money waits up to two minutes for the customer to confirm on their phone. Nothing to set up: no URL scheme or app link. Bringing the app back is best effort, since Android may refuse it from the background; the SDK still returns once the customer reopens the app.
+
+Cancel a Tinker-billed subscription at period end with `Tinker.cancelSubscription(id)` (the id of a subscription payment is the subscription ID). For Play subscriptions Tinker answers `STORE_BILLED_SUBSCRIPTION`: use `Tinker.showManageSubscriptions(activity, pkg)`. Apple Pay and Google Pay are not supported in this version.
+
 ## Errors
 
 All errors extend `TinkerError` and say what to do:
@@ -95,6 +116,9 @@ All errors extend `TinkerError` and say what to do:
 | `ApiError` | Tinker refused: `httpStatus`, `code` (for example `STORE_PRODUCT_NOT_FOUND`), `message`, `requestId` |
 | `BillingUnavailableError` | Play Billing failed: `responseCode` and an explanation |
 | `ProductUnavailableError` | Play did not return the product; names it and what to check |
+| `LoginRequiredError` | Tinker Pay was used without `logIn` |
+| `UseStoreBillingError` | Tinker refused Tinker Pay for a digital product in the app; use `purchase` |
+| `WalletNotSupportedError` | A wallet method was passed to `pay` |
 | `NothingToReplaceError` | `replacing` names a subscription the customer does not own |
 
 If posting a purchase fails after payment, the purchase stays unacknowledged and is reported again the next time billing connects. Google refunds unacknowledged purchases after three days.
@@ -109,7 +133,7 @@ Steps: create the products and base plans in Play Console and make them active, 
 
 ## Limits
 
-- Tinker Pay payment methods and paywalls are not part of this version.
+- Apple Pay, Google Pay and paywalls are not part of this version.
 - Purchases are made with the subscription's base-plan offer; promotional offers are not selected.
 - Dates in `CustomerInfo` are ISO-8601 strings.
 

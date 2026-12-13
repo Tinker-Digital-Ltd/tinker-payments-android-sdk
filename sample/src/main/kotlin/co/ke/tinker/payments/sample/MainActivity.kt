@@ -10,6 +10,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import co.ke.tinker.payments.android.CustomerInfo
 import co.ke.tinker.payments.android.Package
+import co.ke.tinker.payments.android.PaymentDetails
+import co.ke.tinker.payments.android.PaymentMethod
+import co.ke.tinker.payments.android.PaymentResult
 import co.ke.tinker.payments.android.PurchaseResult
 import co.ke.tinker.payments.android.Tinker
 import co.ke.tinker.payments.android.TinkerError
@@ -21,7 +24,9 @@ import kotlinx.coroutines.launch
 class MainActivity : Activity() {
     private val scope = CoroutineScope(Dispatchers.Main)
     private lateinit var list: LinearLayout
+    private lateinit var methods: LinearLayout
     private lateinit var status: TextView
+    private var firstPackage: Package? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,13 +37,26 @@ class MainActivity : Activity() {
         val restore = Button(this).apply { text = "Restore purchases" }
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         status = TextView(this)
-        listOf(key, url, load, restore, list, status).forEach(root::addView)
+        val token = EditText(this).apply { hint = "Tinker Pay: customer token"; inputType = InputType.TYPE_CLASS_TEXT }
+        val currency = EditText(this).apply { hint = "Currency (USD, KES)"; inputType = InputType.TYPE_CLASS_TEXT }
+        val contact = EditText(this).apply { hint = "Phone (mobile money) or email"; inputType = InputType.TYPE_CLASS_TEXT }
+        val payWith = Button(this).apply { text = "Pay with Tinker Pay: log in and list methods" }
+        methods = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listOf(key, url, load, restore, list, token, currency, contact, payWith, methods, status).forEach(root::addView)
         setContentView(ScrollView(this).apply { addView(root) })
 
         load.setOnClickListener {
             Tinker.configure(applicationContext, key.text.toString().trim(), url.text.toString().trim().ifEmpty { null })
             list.removeAllViews()
             ui { Tinker.offerings().current?.packages.orEmpty().forEach(::addBuyButton) }
+        }
+        payWith.setOnClickListener {
+            methods.removeAllViews()
+            ui {
+                Tinker.logIn(token.text.toString().trim())
+                firstPackage = Tinker.offerings().current?.packages?.firstOrNull()
+                Tinker.paymentMethods(currency.text.toString().trim().uppercase()).forEach { addMethodButton(it, contact.text.toString().trim()) }
+            }
         }
         restore.setOnClickListener { ui { show(Tinker.restorePurchases()) } }
     }
@@ -54,6 +72,26 @@ class MainActivity : Activity() {
                             is PurchaseResult.Success -> show(result.customerInfo)
                             PurchaseResult.UserCancelled -> status.text = "Cancelled"
                             PurchaseResult.Pending -> status.text = "Pending: access is granted once the payment completes"
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    private fun addMethodButton(method: PaymentMethod, contact: String) {
+        methods.addView(
+            Button(this).apply {
+                text = "Pay with ${method.name}"
+                setOnClickListener {
+                    val pkg = firstPackage ?: return@setOnClickListener
+                    val details = if (contact.contains("@")) PaymentDetails(email = contact) else PaymentDetails(phone = contact)
+                    ui {
+                        when (val result = Tinker.pay(this@MainActivity, pkg, method, details)) {
+                            is PaymentResult.Success -> show(result.customerInfo)
+                            is PaymentResult.Pending -> status.text = "Still pending: ${result.paymentId}"
+                            PaymentResult.Cancelled -> status.text = "Left the payment page"
+                            is PaymentResult.Failed -> status.text = "Payment ${result.status}"
                         }
                     }
                 }
