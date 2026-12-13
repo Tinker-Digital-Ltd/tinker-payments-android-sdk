@@ -290,7 +290,7 @@ class TinkerCoreTest {
         assertEquals(2, purchases.length())
         assertEquals("tok-1", purchases.getJSONObject(0).getString("purchase_token"))
         assertEquals("coins_100", purchases.getJSONObject(0).getString("store_product_id"))
-        assertEquals("pro:monthly", purchases.getJSONObject(1).getString("store_product_id"))
+        assertEquals("pro", purchases.getJSONObject(1).getString("store_product_id"))
     }
 
     @Test
@@ -345,14 +345,11 @@ class TinkerCoreTest {
     }
 
     @Test
-    fun anAmbiguousBasePlanTriesEachMappedCandidate() = runTest {
+    fun purchasesTheSdkDidNotStartAreSentWithTheBarePlayId() = runTest {
         val h = Harness(eagerScope())
-        h.transport.on("POST client/purchases", 400, fixture("error_mismatch.json"))
-        h.transport.then("POST client/purchases", 200, fixture("customer_pro.json"))
         h.billing.owned = listOf(purchase("tok-sub", "pro"))
         h.billing.onConnected()
-        advanceUntilIdle()
-        val ids = h.transport.requestsTo("POST client/purchases").map { org.json.JSONObject(it.body!!).getString("store_product_id") }
-        assertEquals(listOf("pro:monthly", "pro:annual"), ids)
+        assertEquals(listOf("pro"), h.transport.requestsTo("POST client/purchases").map { org.json.JSONObject(it.body!!).getString("store_product_id") })
+        assertTrue(h.transport.requestsTo("GET client/offerings").isEmpty())
     }
 }

@@ -54,11 +54,10 @@ internal class TinkerCore(
         store.get(ANONYMOUS_ID) ?: newAnonymousId().also { store.put(ANONYMOUS_ID, it) },
         store.get(TOKEN),
     )
-    private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log)
+    private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
     private val updates = MutableSharedFlow<CustomerInfo>(replay = 1)
     private val purchaseLock = Mutex()
     private var inFlight: CompletableDeferred<PurchaseUpdate>? = null
-    private var mappedPlayIds: Set<String>? = null
     private val reported = mutableSetOf<Pair<List<String>, List<String>>>()
     private var cached: CustomerInfo? = null
 
@@ -71,19 +70,28 @@ internal class TinkerCore(
 
     fun start() = billing.start()
 
-    suspend fun logIn(customerToken: String): CustomerInfo {
-        val previous = identity.token
+    suspend fun logIn(customerToken: String): CustomerInfo = logIn(customerToken, null)
+
+    suspend fun logIn(tokenProvider: suspend () -> String): CustomerInfo = logIn(tokenProvider(), tokenProvider)
+
+    private suspend fun logIn(customerToken: String, provider: (suspend () -> String)?): CustomerInfo {
+        val previousToken = identity.token
+        val previousProvider = identity.tokenProvider
         identity.token = customerToken
+        identity.tokenProvider = provider
         return try {
-            accept(api.call("POST", "client/login", JSONObject(), login = true)).also { store.put(TOKEN, customerToken) }
+            accept(api.call("POST", "client/login", JSONObject(), login = true)).also { store.put(TOKEN, identity.token) }
         } catch (e: Throwable) {
-            identity.token = previous
+            identity.token = previousToken
+            identity.tokenProvider = previousProvider
+            store.put(TOKEN, previousToken)
             throw e
         }
     }
 
     fun logOut() {
         identity.token = null
+        identity.tokenProvider = null
         identity.anonymousId = newAnonymousId()
         store.put(TOKEN, null)
         store.put(ANONYMOUS_ID, identity.anonymousId)
@@ -109,7 +117,7 @@ internal class TinkerCore(
     }
 
     suspend fun offerings(): CustomerOfferings {
-        val raw = fetchOfferings()
+        val raw = parseOfferings(api.call("GET", "client/offerings"))
         val products = raw.offerings.flatMap { it.packages }.map { it.product }.filter { it.playProductId != null }.distinctBy { it.playProductId }
         val subscriptionIds = products.filter { it.isSubscription }.map { parsePlayId(it).first }.distinct()
         val oneTimeIds = products.filterNot { it.isSubscription }.map { it.playProductId!! }.distinct()
@@ -198,7 +206,7 @@ internal class TinkerCore(
         val entries = JSONArray()
         owned.forEach { purchase ->
             entries.put(
-                JSONObject().put("purchase_token", purchase.token).put("store_product_id", candidateIds(purchase).first()),
+                JSONObject().put("purchase_token", purchase.token).put("store_product_id", purchase.productIds.first()),
             )
         }
         return accept(api.call("POST", "client/purchases/restore", JSONObject().put("store", STORE).put("purchases", entries)))
@@ -234,35 +242,13 @@ internal class TinkerCore(
         }
     }
 
-    private suspend fun post(purchase: StorePurchase, offeringId: String?, productId: String?): CustomerInfo {
-        val ids = productId?.let { listOf(it) } ?: candidateIds(purchase)
-        for (id in ids.dropLast(1)) {
-            try {
-                return postPurchase(purchase.token, id, offeringId)
-            } catch (e: ApiError) {
-                if (e.code != "STORE_PRODUCT_MISMATCH") throw e
-            }
-        }
-        return postPurchase(purchase.token, ids.last(), offeringId)
-    }
+    private suspend fun post(purchase: StorePurchase, offeringId: String?, productId: String?) =
+        postPurchase(purchase.token, productId ?: purchase.productIds.first(), offeringId)
 
     private suspend fun postPurchase(token: String, productId: String, offeringId: String?): CustomerInfo {
         val body = JSONObject().put("store", STORE).put("purchase_token", token).put("store_product_id", productId)
         offeringId?.let { body.put("presented_offering_id", it) }
         return accept(api.call("POST", "client/purchases", body))
-    }
-
-    /** A Play purchase names the subscription but not the base plan, so every mapped base plan of it is a candidate. */
-    private suspend fun candidateIds(purchase: StorePurchase): List<String> {
-        val playId = purchase.productIds.first()
-        val mapped = mappedPlayIds ?: fetchOfferings().playIds
-        return mapped.filter { it == playId || it.startsWith("$playId:") }.ifEmpty { listOf(playId) }
-    }
-
-    private suspend fun fetchOfferings(): RawOfferings {
-        val raw = parseOfferings(api.call("GET", "client/offerings"))
-        mappedPlayIds = raw.playIds
-        return raw
     }
 
     private fun cachedInfo(): CustomerInfo? =

@@ -95,9 +95,7 @@ data class CustomerOfferings(
     val current: Offering? get() = offerings.firstOrNull { it.identifier == currentOfferingIdentifier }
 }
 
-internal class RawOfferings(val currentId: String?, val experiment: Experiment?, val offerings: List<RawOffering>) {
-    val playIds: Set<String> get() = offerings.flatMap { it.packages }.mapNotNull { it.product.playProductId }.toSet()
-}
+internal class RawOfferings(val currentId: String?, val experiment: Experiment?, val offerings: List<RawOffering>)
 internal class RawOffering(val identifier: String, val displayName: String, val metadata: Map<String, Any?>?, val packages: List<RawPackage>)
 internal class RawPackage(val identifier: String, val billingPeriod: String?, val product: Product)
 
