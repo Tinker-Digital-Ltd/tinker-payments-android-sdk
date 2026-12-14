@@ -4,7 +4,7 @@ plugins {
     signing
 }
 
-val sdkVersion = "0.2.2"
+val sdkVersion = "0.2.3"
 
 val centralRelease = providers.gradleProperty("centralRelease").isPresent
 group = "ke.co.tinker"
