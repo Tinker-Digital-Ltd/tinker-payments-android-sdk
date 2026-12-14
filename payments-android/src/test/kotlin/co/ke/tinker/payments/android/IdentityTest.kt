@@ -19,7 +19,7 @@ class IdentityTest {
         val id = first.transport.requests.single().headers["X-Anonymous-Id"]!!
         assertTrue(anonymousFormat.matches(id))
 
-        val second = TinkerCore("pk_test_abc", null, "0.1.0", first.transport, first.billing, first.page, first.wallet, first.store, eagerScope()) {}
+        val second = TinkerCore("pk_test_abc", null, "0.1.0", first.transport, first.billing, first.page, first.wallet, first.testStore, first.store, eagerScope()) {}
         second.customerInfo()
         assertEquals(id, first.transport.requests.last().headers["X-Anonymous-Id"])
     }
@@ -81,7 +81,7 @@ class IdentityTest {
     fun aStoredTokenSurvivesARestart() = runTest {
         val h = Harness(eagerScope())
         h.store.put("customer_token", "tok-stored")
-        val core = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.page, h.wallet, h.store, eagerScope()) {}
+        val core = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.page, h.wallet, h.testStore, h.store, eagerScope()) {}
         core.customerInfo()
         assertEquals("Bearer tok-stored", h.transport.requests.last().headers["Authorization"])
     }

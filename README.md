@@ -64,7 +64,7 @@ when (val result = Tinker.purchase(activity, pkg)) {
 }
 ```
 
-`Success` is returned only after Tinker has verified the purchase. A `Pending` purchase (for example cash payment) is recorded and grants nothing until it completes; the SDK then picks it up on its own. Each package has `isAvailable`, `formattedPrice` (Play's price) and `productDetails`. A package Play did not return is still listed with `isAvailable == false`.
+`Success` is returned only after Tinker has verified the purchase. A `Pending` purchase (for example cash payment) is recorded and grants nothing until it completes; the SDK then picks it up on its own. Each package has `isAvailable`, `formattedPrice` (Play's price) and `productDetails`. A package Play did not return is still listed with `isAvailable == false` (with a `pk_test_` key it is available through the test store, and `formattedPrice` is the Tinker price).
 
 Do not acknowledge or consume purchases yourself: Tinker does it.
 
@@ -135,11 +135,15 @@ All errors extend `TinkerError` and say what to do:
 
 If posting a purchase fails after payment, the purchase stays unacknowledged and is reported again the next time billing connects. Google refunds unacknowledged purchases after three days.
 
+### Test store
+
+With a `pk_test_` key, a package Play has no product for (or any package when billing is unavailable, as on a plain emulator) is available, priced from its Tinker product, and `purchase` shows a "Test purchase" dialog with Purchase, Fail and Cancel. Purchase is recorded by Tinker's sandbox and returns `Success`; no Play Console setup and no money moves. It works only with the sandbox; a `pk_live_` key never uses it.
+
 Debug logging is on in debuggable builds and off otherwise; override with `configure(..., logLevel = LogLevel.DEBUG)`; `LogLevel.ERROR` logs failures only. Tokens are never logged.
 
 ## Testing
 
-Play Billing returns products only to an app that is installed from a Play testing track (internal testing is enough) on a device with the Play Store, signed in with a licence-tester account. On a plain emulator, or with an app installed from Android Studio, offerings load but every package is `isAvailable == false`, and `purchase` throws `ProductUnavailableError`.
+Play Billing returns products only to an app that is installed from a Play testing track (internal testing is enough) on a device with the Play Store, signed in with a licence-tester account. With a `pk_live_` key, on a plain emulator or an app installed from Android Studio, offerings load but every package is `isAvailable == false`, and `purchase` throws `ProductUnavailableError`. With a `pk_test_` key those packages use the [test store](#test-store) instead.
 
 Steps: create the products and base plans in Play Console and make them active, add them to Tinker (import them from the store), upload a build to a testing track, add your Google account as a licence tester and install from the Play link.
 

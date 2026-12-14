@@ -44,7 +44,7 @@ class TinkerCoreTest {
         h.transport.offline = true
         assertEquals(online, h.core.customerInfo())
 
-        val restarted = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.page, h.wallet, h.store, eagerScope()) {}
+        val restarted = TinkerCore("pk_test_abc", null, "0.1.0", h.transport, h.billing, h.page, h.wallet, h.testStore, h.store, eagerScope()) {}
         assertEquals(online, restarted.customerInfo())
     }
 
@@ -386,5 +386,95 @@ class TinkerCoreTest {
         h.billing.onConnected()
         assertEquals(listOf("pro"), h.transport.requestsTo("POST client/purchases").map { org.json.JSONObject(it.body!!).getString("store_product_id") })
         assertTrue(h.transport.requestsTo("GET client/offerings").isEmpty())
+    }
+
+    private suspend fun Harness.testPackage(identifier: String = "monthly") =
+        core.offerings().current!!.packages.first { it.identifier == identifier }
+
+    @Test
+    fun testKeyMakesPackagesPlayDoesNotHaveAvailableWithTheTinkerPrice() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        h.billing.available = mapOf("coins_100" to playCatalog().getValue("coins_100"))
+        val packages = h.core.offerings().current!!.packages.associateBy { it.identifier }
+        assertTrue(packages.getValue("monthly").isAvailable)
+        assertEquals("KES 50.00", packages.getValue("monthly").formattedPrice)
+        assertEquals("P7D", packages.getValue("web_only").product.accessPeriod)
+        assertTrue(packages.getValue("web_only").isAvailable)
+        assertEquals("token-coins", packages.getValue("coins").offerToken)
+    }
+
+    @Test
+    fun testKeyUsesTheTestStoreWhenBillingIsUnavailable() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        h.billing.unavailableCode = BillingResponseCode.BILLING_UNAVAILABLE
+        assertTrue(h.core.offerings().current!!.packages.all { it.isAvailable })
+    }
+
+    @Test
+    fun liveKeyNeverUsesTheTestStore() = runTest {
+        val h = Harness(eagerScope(), key = "pk_live_abc")
+        val pkg = h.testPackage()
+        assertFalse(pkg.isAvailable)
+        try {
+            h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: ProductUnavailableError) {
+        }
+        assertTrue(h.testStore.asked.isEmpty())
+        assertTrue(h.transport.requestsTo("POST client/purchases").isEmpty())
+    }
+
+    @Test
+    fun aRealPlayProductNeverUsesTheTestStore() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        h.billing.available = playCatalog()
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok", "pro")))
+        h.core.purchase(activity, h.testPackage(), null, ReplacementMode.WITH_TIME_PRORATION)
+        assertTrue(h.testStore.asked.isEmpty())
+        assertEquals(1, h.billing.launches.size)
+        assertEquals("PLAY_STORE", h.transport.bodyOf("POST client/purchases").getString("store"))
+    }
+
+    @Test
+    fun testPurchasePostsTheTinkerProductAndReturnsCustomerInfo() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        val result = h.core.purchase(activity, h.testPackage(), null, ReplacementMode.WITH_TIME_PRORATION)
+        assertEquals("user_42", (result as PurchaseResult.Success).customerInfo.externalCustomerId)
+        assertEquals(listOf("Pro monthly" to "KES 50.00"), h.testStore.asked)
+        val body = h.transport.bodyOf("POST client/purchases")
+        assertEquals(setOf("store", "product_id", "presented_offering_id"), body.keys().asSequence().toSet())
+        assertEquals("TEST_STORE", body.getString("store"))
+        assertEquals("default", body.getString("presented_offering_id"))
+        assertTrue(h.billing.launches.isEmpty())
+        assertTrue(h.logs.any { it.contains("Test store") })
+    }
+
+    @Test
+    fun failedTestPurchaseThrowsWhatAFailedPlayPurchaseThrows() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        h.testStore.choice = TestChoice.FAIL
+        try {
+            h.core.purchase(activity, h.testPackage(), null, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: BillingUnavailableError) {
+            assertEquals(BillingResponseCode.ERROR, e.responseCode)
+        }
+        assertTrue(h.transport.requestsTo("POST client/purchases").isEmpty())
+    }
+
+    @Test
+    fun cancelledTestPurchaseReturnsUserCancelled() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        h.testStore.choice = TestChoice.CANCEL
+        assertEquals(PurchaseResult.UserCancelled, h.core.purchase(activity, h.testPackage(), null, ReplacementMode.WITH_TIME_PRORATION))
+        assertTrue(h.transport.requestsTo("POST client/purchases").isEmpty())
+    }
+
+    @Test
+    fun testStorePackagesAreNotReportedAsFoundToTinker() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        h.core.offerings()
+        advanceUntilIdle()
+        assertEquals(0, h.transport.bodyOf("POST client/store_products").getJSONArray("found").length())
     }
 }

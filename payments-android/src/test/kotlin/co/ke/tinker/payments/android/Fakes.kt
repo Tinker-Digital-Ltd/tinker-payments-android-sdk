@@ -141,15 +141,29 @@ internal class FakeWallet : WalletGateway {
     }
 }
 
-internal class Harness(scope: CoroutineScope, val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1)) {
+internal class FakeTestStore : TestStoreDialog {
+    var choice = TestChoice.PURCHASE
+    val asked = mutableListOf<Pair<String, String>>()
+    override suspend fun ask(activity: Activity, productName: String, price: String): TestChoice {
+        asked += productName to price
+        return choice
+    }
+}
+
+internal class Harness(
+    scope: CoroutineScope,
+    val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1),
+    key: String = "pk_live_abc",
+) {
     val transport = FakeTransport()
     val billing = FakeBilling()
     val page = FakePage()
     val wallet = FakeWallet()
+    val testStore = FakeTestStore()
     val store = MemoryStore()
     val logs = mutableListOf<String>()
     val errors = mutableListOf<String>()
-    val core = TinkerCore("pk_test_abc", null, "0.2.0", transport, billing, page, wallet, store, scope, updates, { errors += it }) { logs += it }
+    val core = TinkerCore(key, null, "0.2.0", transport, billing, page, wallet, testStore, store, scope, updates, { errors += it }) { logs += it }
 
     init {
         transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))

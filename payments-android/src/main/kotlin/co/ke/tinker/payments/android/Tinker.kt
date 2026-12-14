@@ -53,7 +53,7 @@ object Tinker {
                 override fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
             }
             TinkerCore(
-                publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(), GooglePayWallet(app),
+                publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(), GooglePayWallet(app), AlertTestStoreDialog(),
                 store, scope, updates, logError, log,
             )
         }
@@ -81,7 +81,8 @@ object Tinker {
 
     suspend fun isEntitled(identifier: String): Boolean = core().isEntitled(identifier)
 
-    /** The offerings with Play's price for each package. A package Play did not return has `isAvailable == false`. */
+    /** The offerings with Play's price for each package. A package Play did not return has `isAvailable == false`, except with a `pk_test_` key, where it
+     * is available through the test store. */
     suspend fun offerings(): CustomerOfferings = core().offerings()
 
     /** Sets customer attributes; a null value removes the attribute. */

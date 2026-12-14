@@ -124,6 +124,8 @@ data class Product(
 /**
  * A product of an [Offering] with what Google Play returned for it.
  * [productDetails] and [formattedPrice] are null and [isAvailable] is false when Play did not return the product.
+ * With a `pk_test_` key such a package is available through Tinker's test store: [productDetails] stays null and
+ * [formattedPrice] is the Tinker product's price.
  */
 class Package internal constructor(
     val identifier: String,
@@ -136,6 +138,8 @@ class Package internal constructor(
     internal val storeProduct: StoreProduct? = null,
     internal val offerToken: String? = null,
 ) {
+    internal val isTestStore get() = isAvailable && storeProduct == null
+
     /** The backend's package shape plus `offering_identifier`, `store_price` (Play's formatted price) and `is_available`. */
     fun toJson(): Map<String, Any?> = mapOf(
         "identifier" to identifier,

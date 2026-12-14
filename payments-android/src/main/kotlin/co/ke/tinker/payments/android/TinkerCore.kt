@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
 /** How Play charges and times a switch between base plans. */
@@ -48,6 +49,7 @@ internal class TinkerCore(
     private val billing: BillingGateway,
     page: PaymentPage,
     wallet: WalletGateway,
+    private val testStore: TestStoreDialog,
     private val store: KeyValueStore,
     private val scope: CoroutineScope,
     private val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1),
@@ -60,6 +62,7 @@ internal class TinkerCore(
     )
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
     val pay = TinkerPay(api, identity, page, wallet, transport, publicKey.startsWith("pk_test_"), ::customerInfo, ::accept)
+    private val testKey = publicKey.startsWith("pk_test_")
     private val purchaseLock = Mutex()
     private var inFlight: CompletableDeferred<PurchaseUpdate>? = null
     private val reported = mutableSetOf<Pair<List<String>, List<String>>>()
@@ -158,6 +161,10 @@ internal class TinkerCore(
         val product = pkg.product
         val storeProduct = product.playProductId?.let { play?.get(parsePlayId(product).first) }
         val offer = storeProduct?.let { pickOffer(it.offers, parsePlayId(product).second) }
+        if (testKey && storeProduct == null) {
+            val price = String.format(Locale.ROOT, "%s %.2f", product.currency, product.price)
+            return Package(pkg.identifier, pkg.billingPeriod, product, offeringId, null, price, true)
+        }
         return Package(
             pkg.identifier, pkg.billingPeriod, product, offeringId,
             storeProduct?.details.takeIf { offer != null }, offer?.formattedPrice, offer != null,
@@ -167,8 +174,8 @@ internal class TinkerCore(
 
     private fun reportProducts(packages: List<Package>) {
         val mapped = packages.filter { it.product.playProductId != null }
-        val found = mapped.filter { it.isAvailable }.map { it.product.playProductId!! }.distinct().sorted()
-        val missing = mapped.filterNot { it.isAvailable }.map { it.product.playProductId!! }.distinct().sorted()
+        val found = mapped.filter { it.isAvailable && !it.isTestStore }.map { it.product.playProductId!! }.distinct().sorted()
+        val missing = mapped.filter { !it.isAvailable || it.isTestStore }.map { it.product.playProductId!! }.distinct().sorted()
         if (found.isEmpty() && missing.isEmpty() || !reported.add(found to missing)) return
         scope.launch {
             try {
@@ -185,6 +192,7 @@ internal class TinkerCore(
     suspend fun purchase(activity: Activity, pkg: Package, replacing: Package?, mode: ReplacementMode): PurchaseResult {
         val playId = pkg.product.playProductId
         val storeProduct = pkg.storeProduct
+        if (pkg.isTestStore) return testPurchase(activity, pkg)
         if (playId == null || storeProduct == null || !pkg.isAvailable) throw ProductUnavailableError(playId ?: pkg.product.id)
         val accountId = (cachedInfo() ?: customerInfo()).appAccountToken
         val replacement = replacing?.let { old ->
@@ -211,6 +219,19 @@ internal class TinkerCore(
                 if (purchase.isPending) PurchaseResult.Pending else PurchaseResult.Success(info)
             } finally {
                 inFlight = null
+            }
+        }
+    }
+
+    private suspend fun testPurchase(activity: Activity, pkg: Package): PurchaseResult {
+        log("Test store used for ${pkg.product.id}")
+        return when (testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty())) {
+            TestChoice.CANCEL -> PurchaseResult.UserCancelled
+            TestChoice.FAIL -> throw BillingUnavailableError(BillingResponseCode.ERROR)
+            TestChoice.PURCHASE -> {
+                val body = JSONObject().put("store", "TEST_STORE").put("product_id", pkg.product.id)
+                    .put("presented_offering_id", pkg.offeringIdentifier)
+                PurchaseResult.Success(accept(api.call("POST", "client/purchases", body)))
             }
         }
     }
