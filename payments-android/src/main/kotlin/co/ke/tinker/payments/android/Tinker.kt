@@ -10,8 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 /**
  * Tinker Payments for Google Play Billing.
@@ -24,35 +23,40 @@ import kotlinx.coroutines.flow.flow
  * ```
  */
 object Tinker {
-    @Volatile
-    private var core: TinkerCore? = null
+    private val updates = MutableSharedFlow<CustomerInfo>(replay = 1)
 
-    private fun core() = core ?: throw NotConfiguredError()
+    private val configuration = Configuration(updates)
+
+    private fun core() = configuration.core()
 
     /**
-     * Call once in `Application.onCreate`. Creates an anonymous customer on first run, connects to Google Play
-     * and starts listening for purchases. Later calls are ignored.
+     * Call once at app start, in `Application.onCreate` or later. Creates an anonymous customer on first run, connects
+     * to Google Play, reports purchases not acknowledged yet and starts listening for purchases.
+     *
+     * Calling it again with the same key does nothing. A different key reconfigures with a separate identity.
+     * A key that does not start with `pk_` does not throw: every later call fails with [NotConfiguredError].
      *
      * @param baseUrl overrides the API address, for example `http://10.0.2.2:8080` for a backend on the host of an emulator.
      * @param logLevel defaults to [LogLevel.DEBUG] in debuggable builds and [LogLevel.OFF] otherwise.
      */
-    @Synchronized
     fun configure(context: Context, publicKey: String, baseUrl: String? = null, logLevel: LogLevel? = null) {
-        if (core != null) return
-        require(publicKey.startsWith("pk_")) { "publicKey must start with pk_" }
         val app = context.applicationContext
         val debuggable = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val log: (String) -> Unit =
-            if ((logLevel ?: if (debuggable) LogLevel.DEBUG else LogLevel.OFF) == LogLevel.DEBUG) { message -> Log.d("Tinker", message) } else { _ -> }
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val prefs = app.getSharedPreferences("tinker_payments", Context.MODE_PRIVATE)
-        val store = object : KeyValueStore {
-            override fun get(key: String) = prefs.getString(key, null)
-            override fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
+        val level = logLevel ?: if (debuggable) LogLevel.DEBUG else LogLevel.OFF
+        val logError: (String) -> Unit = if (level != LogLevel.OFF) { message -> Log.e("Tinker", message) } else { _ -> }
+        configuration.configure(publicKey, logError) {
+            val log: (String) -> Unit = if (level == LogLevel.DEBUG) { message -> Log.d("Tinker", message) } else { _ -> }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val prefs = app.getSharedPreferences("tinker_payments_$publicKey", Context.MODE_PRIVATE)
+            val store = object : KeyValueStore {
+                override fun get(key: String) = prefs.getString(key, null)
+                override fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
+            }
+            TinkerCore(
+                publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(),
+                store, scope, updates, logError, log,
+            )
         }
-        core = TinkerCore(
-            publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(), store, scope, log,
-        ).also { it.start() }
     }
 
     /**
@@ -94,8 +98,8 @@ object Tinker {
         replacementMode: ReplacementMode = ReplacementMode.WITH_TIME_PRORATION,
     ): PurchaseResult = core().purchase(activity, pkg, replacing, replacementMode)
 
-    /** The Tinker Pay methods for [currency] (ISO 4217) and optionally [country] (ISO 3166 alpha-2). Needs [logIn]. Wallet methods are left out. */
-    suspend fun paymentMethods(currency: String, country: String? = null): List<PaymentMethod> =
+    /** The Tinker Pay methods, optionally for a [currency] (ISO 4217) and [country] (ISO 3166 alpha-2). Needs [logIn]. Wallet methods are left out. */
+    suspend fun paymentMethods(currency: String? = null, country: String? = null): List<PaymentMethod> =
         core().pay.paymentMethods(currency, country)
 
     /**
@@ -122,10 +126,39 @@ object Tinker {
     suspend fun restorePurchases(): CustomerInfo = core().restorePurchases()
 
     /** Emits whenever the customer's info changes, including purchases made outside [purchase]. */
-    val customerInfoUpdates: Flow<CustomerInfo> = flow { emitAll(core().customerInfoUpdates) }
+    val customerInfoUpdates: Flow<CustomerInfo> get() = updates
+
+    /** The package of an offering, from the last loaded offerings or loading them. Throws [PackageNotFoundError]. */
+    suspend fun packageFor(offering: String, identifier: String): Package = core().packageFor(offering, identifier)
 }
 
 internal fun manageSubscriptionsUrl(pkg: Package?, packageName: String): String {
     val sku = pkg?.product?.playProductId?.takeIf { pkg.product.isSubscription }?.let { splitPlayId(it).first }
     return "https://play.google.com/store/account/subscriptions?package=$packageName" + (sku?.let { "&sku=$it" } ?: "")
+}
+
+internal class Configuration(private val updates: MutableSharedFlow<CustomerInfo>) {
+    private var core: TinkerCore? = null
+    private var key: String? = null
+    private var error: String? = null
+
+    fun core(): TinkerCore = core ?: throw NotConfiguredError(error ?: "Tinker is not configured. Call Tinker.configure(context, publicKey) at app start.")
+
+    /** Same key: nothing. Another key: the old core is closed and a new one started. An invalid key is remembered, not thrown. */
+    @Synchronized
+    fun configure(publicKey: String, logError: (String) -> Unit, create: () -> TinkerCore) {
+        if (publicKey == key && core != null) return
+        core?.close()
+        core = null
+        key = null
+        updates.resetReplayCache()
+        if (!publicKey.startsWith("pk_")) {
+            error = "The Tinker public key is invalid. A valid key starts with pk_test_ or pk_live_ and is shown in the Tinker dashboard."
+            logError(error!!)
+            return
+        }
+        error = null
+        core = create().also { it.start() }
+        key = publicKey
+    }
 }

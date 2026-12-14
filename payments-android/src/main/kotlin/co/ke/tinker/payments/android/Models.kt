@@ -19,7 +19,24 @@ data class EntitlementStatus(
     val unsubscribeDetectedAt: String?,
     val billingIssueDetectedAt: String?,
     val isSandbox: Boolean,
-)
+) {
+    /** The backend's JSON shape as plain maps and lists, for bridges. */
+    fun toJson(): Map<String, Any?> = mapOf(
+        "identifier" to identifier,
+        "is_active" to isActive,
+        "will_renew" to willRenew,
+        "period_type" to periodType,
+        "store" to store,
+        "product_identifier" to productIdentifier,
+        "latest_purchase_date" to latestPurchaseDate,
+        "original_purchase_date" to originalPurchaseDate,
+        "expiration_date" to expirationDate,
+        "grace_period_expiration_date" to gracePeriodExpirationDate,
+        "unsubscribe_detected_at" to unsubscribeDetectedAt,
+        "billing_issue_detected_at" to billingIssueDetectedAt,
+        "is_sandbox" to isSandbox,
+    )
+}
 
 data class Entitlements(val active: Map<String, EntitlementStatus>, val all: Map<String, EntitlementStatus>)
 
@@ -29,7 +46,15 @@ data class NonSubscriptionTransaction(
     val purchaseDate: String,
     val store: String?,
     val isSandbox: Boolean,
-)
+) {
+    internal fun toJson(): Map<String, Any?> = mapOf(
+        "id" to id,
+        "product_identifier" to productIdentifier,
+        "purchase_date" to purchaseDate,
+        "store" to store,
+        "is_sandbox" to isSandbox,
+    )
+}
 
 data class CustomerInfo(
     val externalCustomerId: String,
@@ -44,7 +69,25 @@ data class CustomerInfo(
     val attributes: Map<String, Any?>,
     /** Passed to Play as `obfuscatedAccountId` on every purchase. */
     val appAccountToken: String,
-)
+) {
+    /** The backend's JSON shape as plain maps and lists, for bridges. */
+    fun toJson(): Map<String, Any?> = mapOf(
+        "external_customer_id" to externalCustomerId,
+        "aliases" to aliases,
+        "first_seen" to firstSeen,
+        "management_url" to managementUrl,
+        "entitlements" to mapOf(
+            "active" to entitlements.active.mapValues { it.value.toJson() },
+            "all" to entitlements.all.mapValues { it.value.toJson() },
+        ),
+        "active_subscriptions" to activeSubscriptions,
+        "all_purchased_product_identifiers" to allPurchasedProductIdentifiers,
+        "latest_expiration_date" to latestExpirationDate,
+        "non_subscription_transactions" to nonSubscriptionTransactions.map { it.toJson() },
+        "attributes" to attributes,
+        "app_account_token" to appAccountToken,
+    )
+}
 
 data class Product(
     val id: String,
@@ -55,9 +98,25 @@ data class Product(
     val accessPeriod: String?,
     val productType: String?,
     val storeProductIds: Map<String, String>,
+    /** Digital goods are bought with Play billing in the app unless the merchant allows Tinker Pay for them. */
+    val digital: Boolean,
     val isActive: Boolean,
     val createdAt: String,
 ) {
+    fun toJson(): Map<String, Any?> = buildMap {
+        put("id", id)
+        put("type", type)
+        put("name", name)
+        put("price", price)
+        put("currency", currency)
+        put("access_period", accessPeriod)
+        productType?.let { put("product_type", it) }
+        put("store_product_ids", storeProductIds)
+        put("digital", digital)
+        put("is_active", isActive)
+        put("created_at", createdAt)
+    }
+
     val isSubscription get() = type == "subscription"
     internal val playProductId get() = storeProductIds["PLAY_STORE"]
 }
@@ -76,14 +135,31 @@ class Package internal constructor(
     val isAvailable: Boolean,
     internal val storeProduct: StoreProduct? = null,
     internal val offerToken: String? = null,
-)
+) {
+    /** The backend's package shape plus `offering_identifier`, `store_price` (Play's formatted price) and `is_available`. */
+    fun toJson(): Map<String, Any?> = mapOf(
+        "identifier" to identifier,
+        "billing_period" to billingPeriod,
+        "product" to product.toJson(),
+        "offering_identifier" to offeringIdentifier,
+        "store_price" to formattedPrice,
+        "is_available" to isAvailable,
+    )
+}
 
 data class Offering(
     val identifier: String,
     val displayName: String,
     val metadata: Map<String, Any?>?,
     val packages: List<Package>,
-)
+) {
+    fun toJson(): Map<String, Any?> = mapOf(
+        "identifier" to identifier,
+        "display_name" to displayName,
+        "metadata" to metadata,
+        "packages" to packages.map { it.toJson() },
+    )
+}
 
 data class Experiment(val id: String, val variant: String)
 
@@ -93,6 +169,12 @@ data class CustomerOfferings(
     val experiment: Experiment?,
 ) {
     val current: Offering? get() = offerings.firstOrNull { it.identifier == currentOfferingIdentifier }
+
+    fun toJson(): Map<String, Any?> = mapOf(
+        "current_offering_identifier" to currentOfferingIdentifier,
+        "experiment" to experiment?.let { mapOf("id" to it.id, "variant" to it.variant) },
+        "offerings" to offerings.map { it.toJson() },
+    )
 }
 
 internal class RawOfferings(val currentId: String?, val experiment: Experiment?, val offerings: List<RawOffering>)
@@ -101,7 +183,15 @@ internal class RawPackage(val identifier: String, val billingPeriod: String?, va
 
 private fun JSONObject.str(key: String): String? = if (isNull(key)) null else getString(key)
 
-private fun JSONObject.map(): Map<String, Any?> = keys().asSequence().associateWith { if (isNull(it)) null else get(it) }
+internal fun plain(value: Any?): Any? = when (value) {
+    null, JSONObject.NULL -> null
+    is JSONObject -> value.keys().asSequence().associateWith { plain(value.opt(it)) }
+    is JSONArray -> List(value.length()) { plain(value.opt(it)) }
+    else -> value
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun JSONObject.map() = plain(this) as Map<String, Any?>
 
 private fun JSONArray.strings(): List<String> = List(length()) { getString(it) }
 
@@ -161,6 +251,7 @@ internal fun parseProduct(o: JSONObject): Product {
         accessPeriod = o.str("access_period"),
         productType = o.str("product_type"),
         storeProductIds = ids.keys().asSequence().associateWith { ids.getString(it) },
+        digital = o.optBoolean("digital", true),
         isActive = o.getBoolean("is_active"),
         createdAt = o.getString("created_at"),
     )
@@ -185,7 +276,14 @@ internal fun parseOfferings(o: JSONObject) = RawOfferings(
 data class PaymentField(val name: String, val required: Boolean)
 
 /** A way to pay through Tinker Pay. [method] is the code sent to Tinker, for example `checkout` or `mobile_money`. */
-data class PaymentMethod(val method: String, val name: String, val fields: List<PaymentField>, val completes: String)
+data class PaymentMethod(val method: String, val name: String, val fields: List<PaymentField>, val completes: String) {
+    fun toJson(): Map<String, Any?> = mapOf(
+        "method" to method,
+        "name" to name,
+        "fields" to fields.map { mapOf("name" to it.name, "required" to it.required) },
+        "completes" to completes,
+    )
+}
 
 /** What the customer entered for the method's [PaymentMethod.fields]. */
 data class PaymentDetails(

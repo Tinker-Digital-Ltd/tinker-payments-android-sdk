@@ -17,10 +17,10 @@ internal class TinkerPay(
         if (identity.token == null) throw LoginRequiredError()
     }
 
-    suspend fun paymentMethods(currency: String, country: String?): List<PaymentMethod> {
+    suspend fun paymentMethods(currency: String?, country: String?): List<PaymentMethod> {
         requireLogin()
-        val query = "?currency=" + currency + (country?.let { "&country=$it" } ?: "")
-        val methods = api.call("GET", "client/payment_methods$query").getJSONArray("methods")
+        val query = listOfNotNull(currency?.let { "currency=$it" }, country?.let { "country=$it" }).joinToString("&")
+        val methods = api.call("GET", "client/payment_methods" + if (query.isEmpty()) "" else "?$query").getJSONArray("methods")
         return List(methods.length()) { parsePaymentMethod(methods.getJSONObject(it)) }.filter { it.completes != "wallet" }
     }
 

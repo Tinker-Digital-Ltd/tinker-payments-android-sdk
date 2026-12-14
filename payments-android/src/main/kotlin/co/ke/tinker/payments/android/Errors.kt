@@ -5,8 +5,13 @@ import com.android.billingclient.api.BillingClient.BillingResponseCode as Code
 /** Base of every error the SDK throws. User cancellation and pending purchases are results, not errors. */
 sealed class TinkerError(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** [Tinker.configure] has not been called. */
-class NotConfiguredError : TinkerError("Tinker is not configured. Call Tinker.configure(context, publicKey) in Application.onCreate.")
+/** [Tinker.configure] has not been called, or was called with an invalid public key. */
+class NotConfiguredError(message: String = "Tinker is not configured. Call Tinker.configure(context, publicKey) at app start.") :
+    TinkerError(message)
+
+/** No package has this identifier in this offering. */
+class PackageNotFoundError(val offering: String, val identifier: String) :
+    TinkerError("No package '$identifier' in offering '$offering'. Check the identifiers of the offering in the Tinker dashboard.")
 
 /** The request did not reach Tinker (offline, DNS, timeout). Safe to retry. */
 class NetworkError(cause: Throwable) : TinkerError("Failed to communicate with Tinker API: ${cause.message}", cause)

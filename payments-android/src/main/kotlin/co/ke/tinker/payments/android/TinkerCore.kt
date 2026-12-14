@@ -7,7 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +49,8 @@ internal class TinkerCore(
     page: PaymentPage,
     private val store: KeyValueStore,
     private val scope: CoroutineScope,
+    private val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1),
+    private val logError: (String) -> Unit = {},
     private val log: (String) -> Unit,
 ) {
     private val identity = Identity(
@@ -57,20 +59,24 @@ internal class TinkerCore(
     )
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
     val pay = TinkerPay(api, identity, page, ::customerInfo, ::accept)
-    private val updates = MutableSharedFlow<CustomerInfo>(replay = 1)
     private val purchaseLock = Mutex()
     private var inFlight: CompletableDeferred<PurchaseUpdate>? = null
     private val reported = mutableSetOf<Pair<List<String>, List<String>>>()
     private var cached: CustomerInfo? = null
-
-    val customerInfoUpdates: SharedFlow<CustomerInfo> get() = updates
+    private var lastOfferings: CustomerOfferings? = null
 
     init {
         billing.onPurchasesUpdated = ::handleUpdate
         billing.onConnected = { scope.launch { syncUnacknowledged() } }
     }
 
+    /** Connects billing; every connection reports the purchases that are not acknowledged yet. */
     fun start() = billing.start()
+
+    fun close() {
+        billing.stop()
+        scope.cancel()
+    }
 
     suspend fun logIn(customerToken: String): CustomerInfo = logIn(customerToken, null)
 
@@ -126,7 +132,7 @@ internal class TinkerCore(
         val play = try {
             billing.products(subscriptionIds, oneTimeIds)
         } catch (e: BillingUnavailableError) {
-            log("Play products not loaded: ${e.message}")
+            logError("Play products not loaded: ${e.message}")
             null
         }
         val offerings = raw.offerings.map { offering ->
@@ -138,7 +144,13 @@ internal class TinkerCore(
             )
         }
         if (play != null) reportProducts(offerings.flatMap { it.packages })
-        return CustomerOfferings(raw.currentId, offerings, raw.experiment)
+        return CustomerOfferings(raw.currentId, offerings, raw.experiment).also { lastOfferings = it }
+    }
+
+    suspend fun packageFor(offering: String, identifier: String): Package {
+        fun find(offerings: CustomerOfferings?) =
+            offerings?.offerings?.firstOrNull { it.identifier == offering }?.packages?.firstOrNull { it.identifier == identifier }
+        return find(lastOfferings) ?: find(offerings()) ?: throw PackageNotFoundError(offering, identifier)
     }
 
     private fun toPackage(offeringId: String, pkg: RawPackage, play: Map<String, StoreProduct>?): Package {
@@ -164,7 +176,7 @@ internal class TinkerCore(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log("Store product report failed: ${e.message}")
+                logError("Store product report failed: ${e.message}")
             }
         }
     }
@@ -229,7 +241,7 @@ internal class TinkerCore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log("Unacknowledged purchase sync failed: ${e.message}")
+            logError("Unacknowledged purchase sync failed: ${e.message}")
         }
     }
 
@@ -240,7 +252,7 @@ internal class TinkerCore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log("Posting purchase failed, will retry on next connection: ${e.message}")
+            logError("Posting purchase failed, will retry on next connection: ${e.message}")
         }
     }
 

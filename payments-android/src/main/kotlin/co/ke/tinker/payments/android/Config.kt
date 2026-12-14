@@ -1,7 +1,7 @@
 package co.ke.tinker.payments.android
 
-/** [DEBUG] logs requests and billing events (never tokens); [OFF] logs nothing. */
-enum class LogLevel { DEBUG, OFF }
+/** [DEBUG] logs requests and billing events (never tokens); [ERROR] logs only failures; [OFF] logs nothing. */
+enum class LogLevel { DEBUG, ERROR, OFF }
 
 private const val PRODUCTION_BASE_URL = "https://api.tinkerpayments.com"
 private const val SANDBOX_BASE_URL = "https://sandbox-api.tinkerpayments.com"

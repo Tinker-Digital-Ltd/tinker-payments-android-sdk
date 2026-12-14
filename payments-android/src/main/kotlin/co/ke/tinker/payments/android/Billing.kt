@@ -48,7 +48,10 @@ internal interface BillingGateway {
     var onPurchasesUpdated: (PurchaseUpdate) -> Unit
     var onConnected: () -> Unit
 
+    /** Connects to Play and invokes [onConnected] once connected. */
     fun start()
+
+    fun stop()
 
     /** Product details by plain Play product ID; IDs Play did not return are absent. */
     suspend fun products(subscriptionIds: List<String>, oneTimeIds: List<String>): Map<String, StoreProduct>
@@ -90,6 +93,11 @@ internal class PlayBillingGateway(
 
     override fun start() {
         reconnect()
+    }
+
+    override fun stop() {
+        reconnecting?.cancel()
+        client.endConnection()
     }
 
     private fun reconnect() {
