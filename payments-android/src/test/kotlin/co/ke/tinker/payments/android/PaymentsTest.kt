@@ -31,6 +31,7 @@ class PaymentsTest {
 
     private val pending get() = fixture("payment_status_pending.json")
     private val success get() = fixture("payment_status_success.json")
+    private fun withStatus(status: String) = pending.replace("\"pending\"", "\"$status\"")
 
     @Test
     fun walletMethodsAreLeftOutAndRequestsCarryTheQuery() = runTest {
@@ -364,6 +365,36 @@ class PaymentsTest {
 
         assertEquals(PaymentResult.Pending("0a0dac4d-4fdb-4bdb-8d44-bcd95cfb61e0"), result)
         assertTrue(testScheduler.currentTime in 120_000L..125_000L)
+    }
+
+    @Test
+    fun authorisedKeepsWaitingUntilSuccess() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 201, fixture("payment_redirect.json"))
+        h.statuses(withStatus("authorised"), success)
+        assertTrue(h.core.pay.pay(activity, target, checkout, PaymentDetails()) is PaymentResult.Success)
+        assertEquals(2, h.transport.requestsTo(statusRoute).size)
+    }
+
+    @Test
+    fun authorisedAndUnknownStatusesTimeOutAsPending() = runTest {
+        for (status in listOf("authorised", "on_hold")) {
+            val h = loggedIn(Harness(eagerScope()))
+            h.transport.on("POST client/payments", 201, fixture("payment_await.json"))
+            h.transport.on("GET client/payments/0a0dac4d-4fdb-4bdb-8d44-bcd95cfb61e0", 200, withStatus(status))
+            assertEquals(PaymentResult.Pending("0a0dac4d-4fdb-4bdb-8d44-bcd95cfb61e0"), h.core.pay.pay(activity, target, mobileMoney, PaymentDetails()))
+        }
+    }
+
+    @Test
+    fun partiallyRefundedIsPaidAndTheOtherFinalStatusesAreFailures() = runTest {
+        for (status in listOf("captured", "partially_refunded", "refunded", "reversed", "blocked", "expired", "cancelled")) {
+            val h = loggedIn(Harness(eagerScope()))
+            h.transport.on("POST client/payments", 201, fixture("payment_redirect.json"))
+            h.statuses(withStatus(status))
+            val result = h.core.pay.pay(activity, target, checkout, PaymentDetails())
+            if (status == "captured" || status == "partially_refunded") assertTrue(status, result is PaymentResult.Success) else assertEquals(PaymentResult.Failed(status), result)
+        }
     }
 
     @Test

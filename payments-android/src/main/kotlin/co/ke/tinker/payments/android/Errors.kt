@@ -1,5 +1,6 @@
 package co.ke.tinker.payments.android
 
+import android.app.Activity
 import com.android.billingclient.api.BillingClient.BillingResponseCode as Code
 
 /** Base of every error the SDK throws. User cancellation and pending purchases are results, not errors. */
@@ -33,6 +34,12 @@ internal const val PRESENTATION_IN_PROGRESS = "PRESENTATION_IN_PROGRESS"
 
 internal fun presentationInProgress() =
     ApiError(0, PRESENTATION_IN_PROGRESS, "Another Tinker sheet is already showing. Wait for it to close before opening another.")
+
+internal fun Activity.requireShowing() {
+    if (isFinishing || isDestroyed) {
+        throw ApiError(0, "PRESENTATION_UNAVAILABLE", "The Activity is finishing or destroyed, so there is nowhere to show a Tinker sheet. Call from an Activity that is on screen.")
+    }
+}
 
 /** Google Play Billing is not usable. [responseCode] is Play's `BillingResponseCode`. */
 class BillingUnavailableError(

@@ -225,7 +225,7 @@ internal class TinkerCore(
         val token = identity.token ?: throw LoginRequiredError()
         val query = listOfNotNull("pk" to publicKey, "token" to token, "return_url" to (returnUrl ?: PAYWALL_RETURN_URL), offering?.let { "offering" to it })
             .joinToString("&") { "${it.first}=${encode(it.second)}" }
-        sheets.exclusively {
+        sheets.exclusively(activity) {
             val session = page.open(activity, "$PAYWALL_URL?$query")
             try {
                 session.returned.await()
@@ -313,6 +313,7 @@ internal class TinkerCore(
         val storeProduct = pkg.storeProduct
         if (pkg.isTestStore && testMode) return testPurchase(activity, pkg)
         if (playId == null || storeProduct == null || !pkg.isAvailable) throw ProductUnavailableError(playId ?: pkg.product.id)
+        activity.requireShowing()
         val accountId = (cachedInfo() ?: customerInfo()).appAccountToken
         val replacement = replacing?.let { old ->
             val oldId = parsePlayId(old.product).first
@@ -365,7 +366,7 @@ internal class TinkerCore(
 
     private suspend fun testPurchase(activity: Activity, pkg: Package): PurchaseResult {
         log("Test store used for ${pkg.product.id}")
-        return when (sheets.exclusively { testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty()) }) {
+        return when (sheets.exclusively(activity) { testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty()) }) {
             TestChoice.CANCEL -> PurchaseResult.UserCancelled
             TestChoice.FAIL -> throw BillingUnavailableError(
                 BillingResponseCode.ERROR,

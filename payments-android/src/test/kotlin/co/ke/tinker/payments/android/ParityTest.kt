@@ -109,6 +109,31 @@ class ParityTest {
     }
 
     @Test
+    fun everySheetPathFailsClearlyWhenTheActivityIsFinishing() = runTest {
+        val h = walletHarness(loggedIn(Harness(eagerScope(), key = "pk_test_abc")))
+        h.transport.on("POST client/payments", 201, fixture("payment_redirect.json"))
+        h.billing.available = playCatalog()
+        val pkg = h.core.offerings().current!!.packages.first { it.identifier == "web_only" }
+        val gone = object : Activity() {
+            override fun isFinishing() = true
+        }
+        suspend fun assertUnavailable(block: suspend () -> Unit) {
+            try {
+                block()
+                fail("expected PRESENTATION_UNAVAILABLE")
+            } catch (e: ApiError) {
+                assertEquals("PRESENTATION_UNAVAILABLE", e.code)
+            }
+        }
+        assertUnavailable { h.core.presentPaywall(gone, null, null) }
+        assertUnavailable { h.core.pay.pay(gone, target, checkout, PaymentDetails()) }
+        assertUnavailable { h.core.pay.pay(gone, target, googlePay, PaymentDetails()) }
+        assertUnavailable { h.core.purchase(gone, pkg, null, ReplacementMode.WITH_TIME_PRORATION) }
+        assertTrue(h.transport.requestsTo("POST client/payments").isEmpty())
+        assertTrue(h.page.opened.isEmpty() && h.wallet.requests.isEmpty() && h.testStore.asked.isEmpty())
+    }
+
+    @Test
     fun onlyOneSheetAtATimeWhateverTheFirstOneIs() = runTest {
         val h = walletHarness(loggedIn(Harness(eagerScope(), key = "pk_test_abc")))
         h.transport.on("POST client/payments", 201, fixture("payment_redirect.json"))

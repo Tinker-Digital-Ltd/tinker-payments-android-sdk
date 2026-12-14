@@ -132,6 +132,7 @@ object Tinker {
 
     /** Opens Play's subscription management, for [pkg]'s subscription when given. */
     fun showManageSubscriptions(activity: Activity, pkg: Package? = null) {
+        activity.requireShowing()
         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(manageSubscriptionsUrl(pkg, activity.packageName))))
     }
 

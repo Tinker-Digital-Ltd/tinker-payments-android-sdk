@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class Sheets {
     private val busy = AtomicBoolean()
 
-    suspend fun <T> exclusively(block: suspend () -> T): T {
+    suspend fun <T> exclusively(activity: Activity, block: suspend () -> T): T {
+        activity.requireShowing()
         if (!busy.compareAndSet(false, true)) throw presentationInProgress()
         try {
             return block()
@@ -64,6 +65,7 @@ internal class TinkerPay(
     ): PaymentResult {
         requireLogin()
         if (method.completes == "wallet" && method.method != GOOGLE_PAY) throw WalletNotSupportedError(method.method)
+        if (method.completes != "await_customer") activity.requireShowing()
         val body = target.put("method", method.method)
         mapOf("phone" to details.phone, "email" to details.email, "name" to details.name, "country" to details.country)
             .forEach { (key, value) -> value?.let { body.put(key, it) } }
@@ -108,7 +110,7 @@ internal class TinkerPay(
             action.text("merchant_name") ?: wallet.appName,
         )
         val token = try {
-            stripeTokenId(sheets.exclusively { wallet.load(activity, key.startsWith("pk_test_"), request) } ?: return PaymentResult.Cancelled)
+            stripeTokenId(sheets.exclusively(activity) { wallet.load(activity, key.startsWith("pk_test_"), request) } ?: return PaymentResult.Cancelled)
         } catch (e: WalletFailure) {
             return PaymentResult.Failed("wallet_error")
         } catch (e: JSONException) {
@@ -209,7 +211,7 @@ internal class TinkerPay(
         val actionUrl = action?.text("url")
         val outcome = when {
             actionType == "redirect" && actionUrl != null ->
-                sheets.exclusively {
+                sheets.exclusively(activity) {
                     page.open(activity, actionUrl).let { session ->
                         try {
                             watch(status, REDIRECT_WAIT_MS, session)
@@ -269,8 +271,8 @@ internal class TinkerPay(
         const val GOOGLE_PAY = "google_pay"
         val CONFIRMED = setOf("succeeded", "processing", "requires_capture")
         const val CUSTOMER_LEFT = "customer_left"
-        val PAID = setOf("success", "captured", "authorised")
-        val FINAL = PAID + setOf("failed", "expired", "cancelled", "blocked", "refunded", "partially_refunded", "reversed")
+        val PAID = setOf("success", "captured", "partially_refunded")
+        val FINAL = PAID + setOf("failed", "expired", "cancelled", "blocked", "refunded", "reversed")
     }
 }
 
