@@ -10,11 +10,11 @@ Requires Android 6.0 (minSdk 23). The Play billing permission comes from the SDK
 repositories { mavenLocal(); mavenCentral(); google() }
 
 dependencies {
-    implementation("co.ke.tinker:payments-android:0.2.0")
+    implementation("co.ke.tinker:payments-android:0.2.1")
 }
 ```
 
-Version 0.2.0 is published to Maven local only: clone `https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk` and run `./gradlew :payments-android:publishToMavenLocal`.
+Version 0.2.1 is published to Maven local only: clone `https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk` and run `./gradlew :payments-android:publishToMavenLocal`.
 
 ## Quick start
 

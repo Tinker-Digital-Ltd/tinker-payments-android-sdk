@@ -3,7 +3,7 @@ plugins {
     `maven-publish`
 }
 
-val sdkVersion = "0.2.0"
+val sdkVersion = "0.2.1"
 
 group = "co.ke.tinker"
 version = sdkVersion
