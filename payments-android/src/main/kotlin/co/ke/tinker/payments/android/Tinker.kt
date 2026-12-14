@@ -130,11 +130,11 @@ object Tinker {
     /**
      * Opens Tinker's hosted paywall for [offering] (the current offering when null) in a Custom Tab and returns the refreshed
      * customer info when the customer comes back to the app. Needs [logIn]: the page identifies the customer by the token.
-     * [returnUrl] must be an `https` URL you control; the paywall sends the customer there after choosing a package, and it
-     * should open your app, for example through an app link. Purchases on the hosted paywall are paid through Tinker Pay.
+     * [returnUrl] defaults to Tinker's own return page; pass an `https` URL of yours (for example an app link) to land in your app.
+     * Purchases on the hosted paywall are paid through Tinker Pay.
      */
-    suspend fun presentPaywall(activity: Activity, returnUrl: String, offering: String? = null): CustomerInfo =
-        core().presentPaywall(activity, returnUrl, offering)
+    suspend fun presentPaywall(activity: Activity, offering: String? = null, returnUrl: String? = null): CustomerInfo =
+        core().presentPaywall(activity, offering, returnUrl)
 
     /** Sends the purchases Play lists for the Google account to Tinker. */
     suspend fun restorePurchases(): CustomerInfo = core().restorePurchases()

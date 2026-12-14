@@ -159,9 +159,9 @@ internal class TinkerCore(
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }.parse(iso.take(19))?.time
     }.getOrNull()
 
-    suspend fun presentPaywall(activity: Activity, returnUrl: String, offering: String?): CustomerInfo {
+    suspend fun presentPaywall(activity: Activity, offering: String?, returnUrl: String?): CustomerInfo {
         val token = identity.token ?: throw LoginRequiredError()
-        val query = listOfNotNull("pk" to publicKey, "token" to token, "return_url" to returnUrl, offering?.let { "offering" to it })
+        val query = listOfNotNull("pk" to publicKey, "token" to token, "return_url" to (returnUrl ?: PAYWALL_RETURN_URL), offering?.let { "offering" to it })
             .joinToString("&") { "${it.first}=${encode(it.second)}" }
         val session = page.open(activity, "$PAYWALL_URL?$query")
         try {

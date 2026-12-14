@@ -114,7 +114,7 @@ class PaymentsTest {
     fun presentPaywallOpensTheHostedPaywallAndReturnsFreshInfo() = runTest {
         val h = loggedIn(Harness(eagerScope()))
         h.page.session.returned.complete(Unit)
-        val info = h.core.presentPaywall(activity, "https://app.example.com/back?a=1", "default offer")
+        val info = h.core.presentPaywall(activity, "default offer", "https://app.example.com/back?a=1")
         assertEquals("user_42", info.externalCustomerId)
         assertEquals(
             "https://tinkerpayments.com/paywall?pk=pk_live_abc&token=tok-1&return_url=https%3A%2F%2Fapp.example.com%2Fback%3Fa%3D1&offering=default%20offer",
@@ -124,10 +124,18 @@ class PaymentsTest {
     }
 
     @Test
+    fun presentPaywallReturnsToTinkersPageByDefault() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.page.session.returned.complete(Unit)
+        h.core.presentPaywall(activity, null, null)
+        assertEquals("https://tinkerpayments.com/paywall?pk=pk_live_abc&token=tok-1&return_url=https%3A%2F%2Ftinkerpayments.com%2Fpay%2Freturn", h.page.opened.single())
+    }
+
+    @Test
     fun presentPaywallNeedsALoggedInCustomer() = runTest {
         val h = Harness(eagerScope())
         try {
-            h.core.presentPaywall(activity, "https://app.example.com/back", null)
+            h.core.presentPaywall(activity, null, null)
             fail()
         } catch (e: LoginRequiredError) {
             assertTrue(h.page.opened.isEmpty())

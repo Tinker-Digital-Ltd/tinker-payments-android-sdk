@@ -4,6 +4,7 @@ package co.ke.tinker.payments.android
 enum class LogLevel { DEBUG, ERROR, OFF }
 
 private const val PRODUCTION_BASE_URL = "https://api.tinkerpayments.com"
+internal const val PAYWALL_RETURN_URL = "https://tinkerpayments.com/pay/return"
 internal const val PAYWALL_URL = "https://tinkerpayments.com/paywall"
 private const val SANDBOX_BASE_URL = "https://sandbox-api.tinkerpayments.com"
 
