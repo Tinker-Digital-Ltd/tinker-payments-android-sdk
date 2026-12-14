@@ -2,7 +2,6 @@ package co.ke.tinker.payments.android
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.DialogInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext

@@ -27,6 +27,8 @@
           {
             "identifier": "annual",
             "billing_period": "annual",
+            "price": 480,
+            "currency": "KES",
             "product": {
               "id": "7b0f8c3a-1111-4a2b-9c3d-000000000002",
               "type": "subscription",

@@ -398,6 +398,8 @@ class TinkerCoreTest {
         val packages = h.core.offerings().current!!.packages.associateBy { it.identifier }
         assertTrue(packages.getValue("monthly").isAvailable)
         assertEquals("KES 50.00", packages.getValue("monthly").formattedPrice)
+        assertEquals("KES 480.00", packages.getValue("annual").formattedPrice)
+        assertEquals("KES 10.00", packages.getValue("web_only").formattedPrice)
         assertEquals("P7D", packages.getValue("web_only").product.accessPeriod)
         assertTrue(packages.getValue("web_only").isAvailable)
         assertEquals("token-coins", packages.getValue("coins").offerToken)
@@ -442,11 +444,24 @@ class TinkerCoreTest {
         assertEquals("user_42", (result as PurchaseResult.Success).customerInfo.externalCustomerId)
         assertEquals(listOf("Pro monthly" to "KES 50.00"), h.testStore.asked)
         val body = h.transport.bodyOf("POST client/purchases")
-        assertEquals(setOf("store", "product_id", "presented_offering_id"), body.keys().asSequence().toSet())
+        assertEquals(setOf("store", "offering", "package", "presented_offering_id"), body.keys().asSequence().toSet())
         assertEquals("TEST_STORE", body.getString("store"))
         assertEquals("default", body.getString("presented_offering_id"))
+        assertEquals("default", body.getString("offering"))
+        assertEquals("monthly", body.getString("package"))
         assertTrue(h.billing.launches.isEmpty())
         assertTrue(h.logs.any { it.contains("Test store") })
+    }
+
+    @Test
+    fun anEmptyOfferingIdentifierPostsTheProductId() = runTest {
+        val h = Harness(eagerScope(), key = "pk_test_abc")
+        val pkg = h.testPackage()
+        val bare = Package(pkg.identifier, pkg.billingPeriod, pkg.product, "", null, pkg.formattedPrice, true)
+        h.core.purchase(activity, bare, null, ReplacementMode.WITH_TIME_PRORATION)
+        val body = h.transport.bodyOf("POST client/purchases")
+        assertEquals(pkg.product.id, body.getString("product_id"))
+        assertFalse(body.has("offering"))
     }
 
     @Test

@@ -183,7 +183,7 @@ data class CustomerOfferings(
 
 internal class RawOfferings(val currentId: String?, val experiment: Experiment?, val offerings: List<RawOffering>)
 internal class RawOffering(val identifier: String, val displayName: String, val metadata: Map<String, Any?>?, val packages: List<RawPackage>)
-internal class RawPackage(val identifier: String, val billingPeriod: String?, val product: Product)
+internal class RawPackage(val identifier: String, val billingPeriod: String?, val product: Product, val price: Double?, val currency: String?)
 
 private fun JSONObject.str(key: String): String? = if (isNull(key)) null else getString(key)
 
@@ -270,7 +270,13 @@ internal fun parseOfferings(o: JSONObject) = RawOfferings(
             off.getString("display_name"),
             off.optJSONObject("metadata")?.map(),
             off.getJSONArray("packages").objects {
-                RawPackage(it.getString("identifier"), it.str("billing_period"), parseProduct(it.getJSONObject("product")))
+                RawPackage(
+                    it.getString("identifier"),
+                    it.str("billing_period"),
+                    parseProduct(it.getJSONObject("product")),
+                    if (it.isNull("price")) null else it.optDouble("price"),
+                    it.str("currency"),
+                )
             },
         )
     },

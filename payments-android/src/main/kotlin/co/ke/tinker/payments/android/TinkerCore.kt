@@ -162,7 +162,7 @@ internal class TinkerCore(
         val storeProduct = product.playProductId?.let { play?.get(parsePlayId(product).first) }
         val offer = storeProduct?.let { pickOffer(it.offers, parsePlayId(product).second) }
         if (testKey && storeProduct == null) {
-            val price = String.format(Locale.ROOT, "%s %.2f", product.currency, product.price)
+            val price = String.format(Locale.ROOT, "%s %.2f", pkg.currency ?: product.currency, pkg.price ?: product.price)
             return Package(pkg.identifier, pkg.billingPeriod, product, offeringId, null, price, true)
         }
         return Package(
@@ -229,8 +229,12 @@ internal class TinkerCore(
             TestChoice.CANCEL -> PurchaseResult.UserCancelled
             TestChoice.FAIL -> throw BillingUnavailableError(BillingResponseCode.ERROR)
             TestChoice.PURCHASE -> {
-                val body = JSONObject().put("store", "TEST_STORE").put("product_id", pkg.product.id)
-                    .put("presented_offering_id", pkg.offeringIdentifier)
+                val body = JSONObject().put("store", "TEST_STORE").put("presented_offering_id", pkg.offeringIdentifier)
+                if (pkg.offeringIdentifier.isEmpty()) {
+                    body.put("product_id", pkg.product.id)
+                } else {
+                    body.put("offering", pkg.offeringIdentifier).put("package", pkg.identifier)
+                }
                 PurchaseResult.Success(accept(api.call("POST", "client/purchases", body)))
             }
         }
