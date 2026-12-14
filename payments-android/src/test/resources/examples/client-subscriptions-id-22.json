@@ -1,0 +1,20 @@
+{
+  "success": true,
+  "data": {
+    "id": "50a26ef2-07f1-474b-8d00-7a5eec861d83",
+    "type": "subscription",
+    "status": "success",
+    "amount": 9.99,
+    "currency": "USD",
+    "method": "checkout",
+    "product_id": "4bb74a61-800b-4743-980a-85b0ec7da2db",
+    "entitlement_ids": [
+      "pro"
+    ],
+    "created_at": "2026-01-15T10:00:00Z"
+  },
+  "meta": {
+    "timestamp": "2026-01-15T10:01:00Z",
+    "environment": "PRODUCTION"
+  }
+}

@@ -42,6 +42,15 @@ class PaymentsTest {
     }
 
     @Test
+    fun currencyAndCountryAreOptional() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("GET client/payment_methods", 200, fixture("payment_methods_kes.json"))
+        h.transport.on("GET client/payment_methods?country=KE", 200, fixture("payment_methods_kes.json"))
+        assertEquals("mobile_money", h.core.pay.paymentMethods(null, null).single().method)
+        assertEquals("mobile_money", h.core.pay.paymentMethods(null, "KE").single().method)
+    }
+
+    @Test
     fun anonymousCustomersNeedToLogIn() = runTest {
         val h = Harness(eagerScope())
         for (call in listOf<suspend () -> Any>(
@@ -90,7 +99,7 @@ class PaymentsTest {
         assertFalse(body.has("return_url"))
         assertTrue(request.headers.getValue("Idempotency-Key").isNotEmpty())
         assertEquals(3, h.transport.requestsTo(statusRoute).size)
-        assertEquals("pro", h.core.customerInfoUpdates.replayCache.last().entitlements.active.keys.single())
+        assertEquals("pro", h.updates.replayCache.last().entitlements.active.keys.single())
     }
 
     @Test

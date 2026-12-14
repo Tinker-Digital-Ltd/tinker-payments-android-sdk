@@ -63,7 +63,7 @@ class TinkerCoreTest {
     fun customerInfoUpdatesEmitsEachNewInfo() = runTest {
         val h = Harness(eagerScope())
         h.core.customerInfo()
-        assertEquals("6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11", h.core.customerInfoUpdates.first().appAccountToken)
+        assertEquals("6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11", h.updates.first().appAccountToken)
     }
 
     @Test
@@ -271,6 +271,7 @@ class TinkerCoreTest {
             fail()
         } catch (e: NothingToReplaceError) {
             assertEquals("pro", e.productId)
+            assertTrue(e.message!!.contains("owns it"))
         }
         assertTrue(h.billing.launches.isEmpty())
     }
@@ -302,10 +303,44 @@ class TinkerCoreTest {
     }
 
     @Test
-    fun startingConnectsBilling() = runTest {
+    fun startingConnectsBillingAndCatchesUpOnUnacknowledgedPurchases() = runTest {
         val h = Harness(eagerScope())
+        h.billing.owned = listOf(purchase("tok-late", "coins_100"), purchase("tok-done", "coins_100", acknowledged = true))
         h.core.start()
         assertTrue(h.billing.started)
+        assertEquals(listOf("tok-late"), h.transport.requestsTo("POST client/purchases").map { org.json.JSONObject(it.body!!).getString("purchase_token") })
+    }
+
+    @Test
+    fun closingStopsBilling() = runTest {
+        val h = Harness(eagerScope())
+        h.core.close()
+        assertTrue(h.billing.stopped)
+    }
+
+    @Test
+    fun failuresAreLoggedAsErrors() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/purchases", 502, """{"success":false,"error":{"code":"STORE_UNAVAILABLE","message":"try again"}}""")
+        h.billing.owned = listOf(purchase("tok-open", "coins_100"))
+        h.billing.onConnected()
+        assertTrue(h.errors.single().contains("try again"))
+        assertTrue(h.logs.none { it.contains("try again") })
+    }
+
+    @Test
+    fun packageForLoadsOfferingsOnceAndFindsPackages() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.available = playCatalog()
+        assertEquals("KES 50.00", h.core.packageFor("default", "monthly").formattedPrice)
+        assertEquals("coins_100", h.core.packageFor("default", "coins").product.playProductId)
+        assertEquals(1, h.transport.requestsTo("GET client/offerings").size)
+        try {
+            h.core.packageFor("default", "nope")
+            fail()
+        } catch (e: PackageNotFoundError) {
+            assertTrue(e.message!!.contains("'nope'"))
+        }
     }
 
     @Test
@@ -341,7 +376,7 @@ class TinkerCoreTest {
         h.billing.onPurchasesUpdated(PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-ext", "coins_100"))))
         advanceUntilIdle()
         assertEquals("tok-ext", h.transport.bodyOf("POST client/purchases").getString("purchase_token"))
-        assertEquals("user_42", h.core.customerInfoUpdates.first().externalCustomerId)
+        assertEquals("user_42", h.updates.first().externalCustomerId)
     }
 
     @Test

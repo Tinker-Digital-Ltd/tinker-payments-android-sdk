@@ -1,0 +1,55 @@
+{
+  "success": true,
+  "data": {
+    "external_customer_id": "$anonymous:6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11",
+    "aliases": [],
+    "first_seen": "2026-01-15T10:00:00Z",
+    "management_url": null,
+    "entitlements": {
+      "active": {
+        "pro": {
+          "identifier": "pro",
+          "is_active": true,
+          "will_renew": true,
+          "period_type": "NORMAL",
+          "store": "PLAY_STORE",
+          "product_identifier": "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        }
+      },
+      "all": {
+        "pro": {
+          "identifier": "pro",
+          "is_active": true,
+          "will_renew": true,
+          "period_type": "NORMAL",
+          "store": "PLAY_STORE",
+          "product_identifier": "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        }
+      }
+    },
+    "active_subscriptions": [
+      "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01"
+    ],
+    "all_purchased_product_identifiers": [
+      "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01"
+    ],
+    "latest_expiration_date": "2026-02-14T10:00:00Z",
+    "non_subscription_transactions": [],
+    "attributes": {},
+    "app_account_token": "6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11"
+  }
+}

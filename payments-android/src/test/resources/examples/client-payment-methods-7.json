@@ -1,0 +1,22 @@
+{
+  "success": true,
+  "data": {
+    "methods": [
+      {
+        "method": "mobile_money",
+        "name": "Mobile money",
+        "fields": [
+          {
+            "name": "phone",
+            "required": true
+          }
+        ],
+        "completes": "await_customer"
+      }
+    ]
+  },
+  "meta": {
+    "timestamp": "2026-01-15T10:00:00Z",
+    "environment": "PRODUCTION"
+  }
+}

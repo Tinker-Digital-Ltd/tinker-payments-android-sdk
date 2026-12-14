@@ -5,6 +5,7 @@ import com.android.billingclient.api.BillingClient.BillingResponseCode
 import com.android.billingclient.api.Purchase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.json.JSONObject
@@ -63,8 +64,15 @@ internal class FakeBilling : BillingGateway {
     val launches = mutableListOf<Launch>()
     val queriedIds = mutableListOf<Pair<List<String>, List<String>>>()
 
+    var stopped = false
+
     override fun start() {
         started = true
+        onConnected()
+    }
+
+    override fun stop() {
+        stopped = true
     }
 
     override suspend fun products(subscriptionIds: List<String>, oneTimeIds: List<String>): Map<String, StoreProduct> {
@@ -111,13 +119,14 @@ internal class FakePage : PaymentPage {
     }
 }
 
-internal class Harness(scope: CoroutineScope) {
+internal class Harness(scope: CoroutineScope, val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1)) {
     val transport = FakeTransport()
     val billing = FakeBilling()
     val page = FakePage()
     val store = MemoryStore()
     val logs = mutableListOf<String>()
-    val core = TinkerCore("pk_test_abc", null, "0.2.0", transport, billing, page, store, scope) { logs += it }
+    val errors = mutableListOf<String>()
+    val core = TinkerCore("pk_test_abc", null, "0.2.0", transport, billing, page, store, scope, updates, { errors += it }) { logs += it }
 
     init {
         transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))

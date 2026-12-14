@@ -1,0 +1,59 @@
+{
+  "success": true,
+  "data": {
+    "external_customer_id": "user_1",
+    "aliases": [],
+    "first_seen": "2026-01-15T10:00:00Z",
+    "management_url": null,
+    "entitlements": {
+      "active": {
+        "pro": {
+          "identifier": "pro",
+          "is_active": true,
+          "will_renew": false,
+          "period_type": "NORMAL",
+          "store": "STRIPE",
+          "product_identifier": "4bb74a61-800b-4743-980a-85b0ec7da2db",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": "2026-01-20T08:00:00Z",
+          "billing_issue_detected_at": null,
+          "is_sandbox": false
+        }
+      },
+      "all": {
+        "pro": {
+          "identifier": "pro",
+          "is_active": true,
+          "will_renew": false,
+          "period_type": "NORMAL",
+          "store": "STRIPE",
+          "product_identifier": "4bb74a61-800b-4743-980a-85b0ec7da2db",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": "2026-01-20T08:00:00Z",
+          "billing_issue_detected_at": null,
+          "is_sandbox": false
+        }
+      }
+    },
+    "active_subscriptions": [
+      "4bb74a61-800b-4743-980a-85b0ec7da2db"
+    ],
+    "all_purchased_product_identifiers": [
+      "4bb74a61-800b-4743-980a-85b0ec7da2db"
+    ],
+    "latest_expiration_date": "2026-02-14T10:00:00Z",
+    "non_subscription_transactions": [],
+    "attributes": {},
+    "app_account_token": "6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11"
+  },
+  "meta": {
+    "timestamp": "2026-01-20T08:00:00Z",
+    "environment": "PRODUCTION"
+  }
+}

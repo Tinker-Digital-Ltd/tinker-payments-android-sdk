@@ -1,0 +1,143 @@
+{
+  "success": true,
+  "data": {
+    "external_customer_id": "user_1",
+    "aliases": [
+      "$anonymous:6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11",
+      "$anonymous:6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11",
+      "$anonymous:6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11"
+    ],
+    "first_seen": "2026-01-15T10:00:00Z",
+    "management_url": null,
+    "entitlements": {
+      "active": {
+        "boost": {
+          "identifier": "boost",
+          "is_active": true,
+          "will_renew": false,
+          "period_type": "NORMAL",
+          "store": "APP_STORE",
+          "product_identifier": "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        },
+        "lifetime": {
+          "identifier": "lifetime",
+          "is_active": true,
+          "will_renew": false,
+          "period_type": "NORMAL",
+          "store": "APP_STORE",
+          "product_identifier": "9c4e7b13-80d5-4a62-b3f7-1d5a9e2c6b08",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": null,
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        },
+        "pro": {
+          "identifier": "pro",
+          "is_active": true,
+          "will_renew": true,
+          "period_type": "NORMAL",
+          "store": "APP_STORE",
+          "product_identifier": "3f1d6c0a-52b7-4e8c-9a14-6b2e8d0f4a21",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        }
+      },
+      "all": {
+        "boost": {
+          "identifier": "boost",
+          "is_active": true,
+          "will_renew": false,
+          "period_type": "NORMAL",
+          "store": "APP_STORE",
+          "product_identifier": "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        },
+        "lifetime": {
+          "identifier": "lifetime",
+          "is_active": true,
+          "will_renew": false,
+          "period_type": "NORMAL",
+          "store": "APP_STORE",
+          "product_identifier": "9c4e7b13-80d5-4a62-b3f7-1d5a9e2c6b08",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": null,
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        },
+        "pro": {
+          "identifier": "pro",
+          "is_active": true,
+          "will_renew": true,
+          "period_type": "NORMAL",
+          "store": "APP_STORE",
+          "product_identifier": "3f1d6c0a-52b7-4e8c-9a14-6b2e8d0f4a21",
+          "latest_purchase_date": "2026-01-15T10:00:00Z",
+          "original_purchase_date": "2026-01-15T10:00:00Z",
+          "expiration_date": "2026-02-14T10:00:00Z",
+          "grace_period_expiration_date": null,
+          "unsubscribe_detected_at": null,
+          "billing_issue_detected_at": null,
+          "is_sandbox": true
+        }
+      }
+    },
+    "active_subscriptions": [
+      "3f1d6c0a-52b7-4e8c-9a14-6b2e8d0f4a21"
+    ],
+    "all_purchased_product_identifiers": [
+      "3f1d6c0a-52b7-4e8c-9a14-6b2e8d0f4a21",
+      "9c4e7b13-80d5-4a62-b3f7-1d5a9e2c6b08",
+      "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01"
+    ],
+    "latest_expiration_date": "2026-02-14T10:00:00Z",
+    "non_subscription_transactions": [
+      {
+        "id": "a7d1c9e0-0004-4b6a-8f21-3c5e7a9b1d04",
+        "product_identifier": "9c4e7b13-80d5-4a62-b3f7-1d5a9e2c6b08",
+        "purchase_date": "2026-01-15T10:00:00Z",
+        "store": "APP_STORE",
+        "is_sandbox": true
+      },
+      {
+        "id": "a7d1c9e0-0005-4b6a-8f21-3c5e7a9b1d05",
+        "product_identifier": "a7d1c9e0-0001-4b6a-8f21-3c5e7a9b1d01",
+        "purchase_date": "2026-01-15T10:00:00Z",
+        "store": "APP_STORE",
+        "is_sandbox": true
+      },
+      {
+        "id": "a7d1c9e0-0006-4b6a-8f21-3c5e7a9b1d06",
+        "product_identifier": "9c4e7b13-80d5-4a62-b3f7-1d5a9e2c6b08",
+        "purchase_date": "2026-01-15T10:00:00Z",
+        "store": "PLAY_STORE",
+        "is_sandbox": true
+      }
+    ],
+    "attributes": {},
+    "app_account_token": "6f1c1c3e-0f4b-4d8a-9a3e-2b7f6c0d9a11"
+  }
+}
