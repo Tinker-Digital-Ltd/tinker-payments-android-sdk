@@ -72,38 +72,47 @@ internal class TinkerPay(
         } catch (e: JSONException) {
             return PaymentResult.Failed("wallet_error")
         }
-        val form = mapOf(
-            "client_secret" to clientSecret,
-            "payment_method_data[type]" to "card",
-            "payment_method_data[card][token]" to token,
-            "return_url" to "$RETURN_PAGE?payment=${encode(payment.id)}",
-        ).entries.joinToString("&") { "${it.key}=${encode(it.value)}" }
-        val reply = try {
-            transport.execute(
-                HttpRequest(
-                    "POST",
-                    "https://api.stripe.com/v1/payment_intents/${encode(clientSecret.substringBefore("_secret_"))}/confirm",
-                    mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/x-www-form-urlencoded"),
-                    form,
-                ),
-            )
-        } catch (e: IOException) {
-            throw NetworkError(e)
-        }
-        val intent = try {
-            JSONObject(reply.body)
-        } catch (e: JSONException) {
-            JSONObject()
-        }
+        val created = stripe(key, "payment_methods", mapOf("type" to "card", "card[token]" to token))
+        val method = created.second.text("id")
+        if (created.first !in 200..299 || method == null) return PaymentResult.Failed(created.second.errorCode())
+        val confirmed = stripe(
+            key,
+            "payment_intents/${encode(clientSecret.substringBefore("_secret_"))}/confirm",
+            listOfNotNull("client_secret" to clientSecret, "payment_method" to method, action.text("return_url")?.let { "return_url" to it }).toMap(),
+        )
+        val intent = confirmed.second
         val status = intent.text("status") ?: "failed"
         val redirect = intent.optJSONObject("next_action")?.optJSONObject("redirect_to_url")?.text("url")
         return when {
-            reply.status !in 200..299 -> PaymentResult.Failed(intent.optJSONObject("error")?.text("code") ?: "failed")
+            confirmed.first !in 200..299 -> PaymentResult.Failed(intent.errorCode())
             status == "requires_action" && redirect != null -> settle(activity, payment.copy(nextActionType = "redirect", nextActionUrl = redirect))
             status in CONFIRMED -> settle(activity, payment.copy(nextActionType = "await_customer", nextActionUrl = null))
             else -> PaymentResult.Failed(status)
         }
     }
+
+    private suspend fun stripe(key: String, path: String, fields: Map<String, String>): Pair<Int, JSONObject> {
+        val reply = try {
+            transport.execute(
+                HttpRequest(
+                    "POST",
+                    "https://api.stripe.com/v1/$path",
+                    mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/x-www-form-urlencoded"),
+                    fields.entries.joinToString("&") { "${it.key}=${encode(it.value)}" },
+                ),
+            )
+        } catch (e: IOException) {
+            throw NetworkError(e)
+        }
+        val json = try {
+            JSONObject(reply.body)
+        } catch (e: JSONException) {
+            JSONObject()
+        }
+        return reply.status to json
+    }
+
+    private fun JSONObject.errorCode() = optJSONObject("error")?.text("code") ?: "failed"
 
     private fun JSONObject.text(key: String) = if (isNull(key)) null else optString(key).ifEmpty { null }
 
@@ -194,7 +203,6 @@ internal class TinkerPay(
         const val MAX_START_ATTEMPTS = 5
         const val REFRESH_ATTEMPTS = 4
         const val GOOGLE_PAY = "google_pay"
-        const val RETURN_PAGE = "https://tinkerpayments.com/pay/return"
         val CONFIRMED = setOf("succeeded", "processing", "requires_capture")
         const val CUSTOMER_LEFT = "customer_left"
         val PAID = setOf("success", "captured", "authorised")

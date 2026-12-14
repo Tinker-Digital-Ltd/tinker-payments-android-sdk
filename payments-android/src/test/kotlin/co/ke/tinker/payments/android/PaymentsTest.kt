@@ -95,9 +95,12 @@ class PaymentsTest {
     private val confirmRoute = "POST payment_intents/pi_3Abc/confirm"
     private val paymentData = """{"paymentMethodData":{"tokenizationData":{"token":"{\"id\":\"tok_123\",\"object\":\"token\"}"}}}"""
 
+    private val methodRoute = "POST payment_methods"
+
     private fun walletHarness(h: Harness, confirm: String? = """{"status":"succeeded"}""", status: Int = 200): Harness {
         h.transport.on("POST client/payments", 201, fixture("payment_wallet.json"))
         h.wallet.paymentData = paymentData
+        h.transport.on(methodRoute, 200, """{"id":"pm_1"}""")
         confirm?.let { h.transport.on(confirmRoute, status, it) }
         return h
     }
@@ -127,9 +130,12 @@ class PaymentsTest {
         assertEquals("https://api.stripe.com/v1/payment_intents/pi_3Abc/confirm", stripe.url)
         val form = stripe.body!!.split("&")
         assertTrue("client_secret=pi_3Abc_secret_xyz" in form)
-        assertTrue("payment_method_data[type]=card" in form)
-        assertTrue("payment_method_data[card][token]=tok_123" in form)
-        assertTrue(form.any { it.startsWith("return_url=https%3A%2F%2F") && it.endsWith("%3Fpayment%3D4ec953c1-887c-5859-9877-a4d023f920e3") })
+        assertTrue("payment_method=pm_1" in form)
+        assertTrue("return_url=https%3A%2F%2Fapp.example.test%2Fpay%2Freturn%3Fpayment%3D4ec953c1%26a%3Db%2Bc" in form)
+        assertFalse(form.any { it.startsWith("payment_method_data") })
+        val method = h.transport.requestsTo(methodRoute).single()
+        assertEquals("Bearer pk_test_abc123", method.headers["Authorization"])
+        assertEquals(listOf("type=card", "card[token]=tok_123"), method.body!!.split("&"))
         assertTrue(h.page.opened.isEmpty())
     }
 
@@ -139,12 +145,14 @@ class PaymentsTest {
         val body = JSONObject(fixture("payment_wallet.json"))
         body.getJSONObject("data").getJSONObject("next_action").remove("country")
         body.getJSONObject("data").getJSONObject("next_action").remove("merchant_name")
+        body.getJSONObject("data").getJSONObject("next_action").remove("return_url")
         h.transport.on("POST client/payments", 201, body.toString())
         h.statuses(success)
         h.core.pay.pay(activity, target, googlePay, PaymentDetails())
         val request = JSONObject(h.wallet.requests.single())
         assertEquals("Sample App", request.getJSONObject("merchantInfo").getString("merchantName"))
         assertTrue(request.getJSONObject("transactionInfo").getString("countryCode").isNotEmpty())
+        assertTrue(h.transport.requestsTo(confirmRoute).single().body!!.split("&").none { it.startsWith("return_url") })
     }
 
     @Test
@@ -160,6 +168,14 @@ class PaymentsTest {
         val h = walletHarness(loggedIn(Harness(eagerScope())), """{"error":{"code":"card_declined","message":"Declined"}}""", 402)
         assertEquals(PaymentResult.Failed("card_declined"), h.core.pay.pay(activity, target, googlePay, PaymentDetails()))
         assertTrue(h.transport.requestsTo(statusRoute).isEmpty())
+    }
+
+    @Test
+    fun aRejectedTokenFailsWithoutConfirming() = runTest {
+        val h = walletHarness(loggedIn(Harness(eagerScope())), confirm = null)
+        h.transport.on(methodRoute, 402, """{"error":{"code":"invalid_token"}}""")
+        assertEquals(PaymentResult.Failed("invalid_token"), h.core.pay.pay(activity, target, googlePay, PaymentDetails()))
+        assertTrue(h.transport.requestsTo(confirmRoute).isEmpty())
     }
 
     @Test

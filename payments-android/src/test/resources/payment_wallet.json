@@ -13,7 +13,8 @@
       "client_secret": "pi_3Abc_secret_xyz",
       "publishable_key": "pk_test_abc123",
       "country": "US",
-      "merchant_name": "Acme"
+      "merchant_name": "Acme",
+      "return_url": "https://app.example.test/pay/return?payment=4ec953c1&a=b+c"
     }
   }
 }
