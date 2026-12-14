@@ -25,6 +25,7 @@ import java.util.Currency
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -108,7 +109,7 @@ internal class TinkerCore(
     internal var now: () -> Long = { System.currentTimeMillis() }
     private val epoch = AtomicInteger()
     private val syncing = AtomicBoolean()
-    private val unposted = ConcurrentHashMap.newKeySet<String>()
+    private val unposted = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val purchaseLock = Mutex()
     @Volatile
     private var inFlight: Checkout? = null
@@ -419,7 +420,9 @@ internal class TinkerCore(
 
     private fun handleUpdate(update: PurchaseUpdate) {
         val ok = update.responseCode == BillingResponseCode.OK
-        if (ok) update.purchases.forEach { p -> latest.merge(p.token, p) { old, new -> if (old.isPurchased && new.isPending) old else new } }
+        if (ok) synchronized(latest) {
+            update.purchases.forEach { p -> if (latest[p.token]?.isPurchased != true || !p.isPending) latest[p.token] = p }
+        }
         val checkout = inFlight?.takeIf { !it.result.isCompleted }
         val ours = checkout != null && (!ok || checkout.owns(update))
         if (ours) checkout?.result?.complete(update)

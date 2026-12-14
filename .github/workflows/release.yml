@@ -1,0 +1,199 @@
+name: Release
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag to release. Empty builds this branch as a dry run.
+      publish:
+        description: Publish to JitPack and Maven Central (needs a tag)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: release-${{ inputs.tag || github.ref_name }}
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  PUBLISH: ${{ github.event_name == 'push' || (inputs.publish && inputs.tag != '') }}
+  JITPACK: com/github/Tinker-Digital-Ltd/tinker-payments-android-sdk
+  CENTRAL: ke/co/tinker/payments-android
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.ref }}
+      - id: version
+        name: Tag matches the SDK version
+        run: |
+          version=$(sed -n 's/^val sdkVersion = "\(.*\)"$/\1/p' payments-android/build.gradle.kts)
+          [ -n "$version" ]
+          if [ -n "$TAG" ] && [ "$TAG" != "$version" ]; then
+            echo "::error::Tag $TAG does not match SDK version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :payments-android:testDebugUnitTest :payments-android:lintRelease
+
+  jitpack:
+    needs: check
+    if: github.event_name == 'push' || (inputs.publish && inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Build on JitPack
+        run: |
+          api="https://jitpack.io/api/builds/com.github.Tinker-Digital-Ltd/tinker-payments-android-sdk/$TAG"
+          base="https://jitpack.io/$JITPACK/$TAG"
+          for i in $(seq 1 50); do
+            status=$(curl -fsS -m 30 "$api" | jq -r .status || echo unknown)
+            echo "JitPack: $status"
+            case "$status" in
+              ok) break ;;
+              Error) curl -sS -m 60 "$base/build.log" | tail -n 60; exit 1 ;;
+              none) curl -sS -m 600 -o /dev/null "$base/tinker-payments-android-sdk-$TAG.pom" || true ;;
+              *) sleep 30 ;;
+            esac
+          done
+          [ "$status" = ok ]
+          curl -fsS -m 120 -o jitpack.aar "$base/tinker-payments-android-sdk-$TAG.aar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jitpack
+          path: jitpack.aar
+
+  central:
+    needs: [check, jitpack]
+    if: always() && needs.check.result == 'success' && (needs.jitpack.result == 'success' || needs.jitpack.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: maven-central
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.ref }}
+      - id: existing
+        name: Skip a version already on Maven Central
+        run: |
+          code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/$CENTRAL/$VERSION/payments-android-$VERSION.pom")
+          case "$code" in
+            200) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "exists=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Maven Central answered $code"; exit 1 ;;
+          esac
+      - name: Publishing needs every secret
+        if: env.PUBLISH == 'true' && steps.existing.outputs.exists == 'false'
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          for name in CENTRAL_USERNAME CENTRAL_PASSWORD SIGNING_KEY SIGNING_PASSWORD; do
+            [ -n "${!name}" ] || { echo "::error::Secret $name is not set"; exit 1; }
+          done
+      - uses: actions/setup-java@v4
+        if: steps.existing.outputs.exists == 'false'
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.existing.outputs.exists == 'false'
+      - name: Build and sign
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: ./gradlew :payments-android:publishReleasePublicationToCentralRepository -PcentralRelease
+      - name: Check the bundle
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          SIGNED: ${{ secrets.SIGNING_KEY != '' }}
+        run: |
+          cd "payments-android/build/central/$CENTRAL/$VERSION"
+          for suffix in .aar .pom .module -sources.jar -javadoc.jar; do
+            file="payments-android-$VERSION$suffix"
+            [ -s "$file" ] || { echo "::error::$file is missing"; exit 1; }
+            if [ "$SIGNED" = true ]; then
+              [ -s "$file.asc" ] || { echo "::error::$file is not signed"; exit 1; }
+            fi
+          done
+          cp "payments-android-$VERSION.aar" "$GITHUB_WORKSPACE/built.aar"
+          cd "$GITHUB_WORKSPACE/payments-android/build/central"
+          find . -name 'maven-metadata*' -delete
+          zip -qr "$GITHUB_WORKSPACE/central-bundle.zip" ke
+          unzip -l "$GITHUB_WORKSPACE/central-bundle.zip"
+      - uses: actions/download-artifact@v4
+        if: needs.jitpack.result == 'success'
+        with:
+          name: jitpack
+      - name: Built archive matches JitPack
+        if: needs.jitpack.result == 'success' && steps.existing.outputs.exists == 'false'
+        run: python3 .github/compare-archives.py jitpack.aar built.aar
+      - name: Publish to Maven Central
+        if: env.PUBLISH == 'true' && steps.existing.outputs.exists == 'false'
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: |
+          token=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w0)
+          echo "::add-mask::$token"
+          api=https://central.sonatype.com/api/v1/publisher
+          id=$(curl -fsS -m 300 -X POST -H "Authorization: Bearer $token" -F bundle=@central-bundle.zip \
+            "$api/upload?name=payments-android-$VERSION&publishingType=AUTOMATIC")
+          echo "Deployment $id"
+          for i in $(seq 1 60); do
+            body=$(curl -fsS -m 60 -X POST -H "Authorization: Bearer $token" "$api/status?id=$id")
+            state=$(jq -r .deploymentState <<< "$body")
+            echo "Maven Central: $state"
+            case "$state" in
+              PUBLISHED) exit 0 ;;
+              FAILED) jq .errors <<< "$body"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          exit 1
+      - name: Public archives match
+        if: env.PUBLISH == 'true'
+        run: |
+          url="https://repo1.maven.org/maven2/$CENTRAL/$VERSION/payments-android-$VERSION.aar"
+          for i in $(seq 1 80); do
+            curl -fsS -m 120 -o central.aar "$url" && break
+            sleep 30
+          done
+          python3 .github/compare-archives.py jitpack.aar central.aar
+      - name: Summary
+        run: |
+          {
+            if [ "$PUBLISH" = true ]; then echo "## Released $VERSION"; else echo "## Dry run of $VERSION: nothing published"; fi
+            echo
+            echo '```kotlin'
+            echo 'repositories { google(); mavenCentral() }'
+            echo "dependencies { implementation(\"ke.co.tinker:payments-android:$VERSION\") }"
+            echo '```'
+            echo
+            echo '```kotlin'
+            echo 'repositories { google(); mavenCentral(); maven("https://jitpack.io") }'
+            echo "dependencies { implementation(\"com.github.Tinker-Digital-Ltd:tinker-payments-android-sdk:$VERSION\") }"
+            echo '```'
+            echo
+            echo "- https://central.sonatype.com/artifact/ke.co.tinker/payments-android/$VERSION"
+            echo "- https://repo1.maven.org/maven2/$CENTRAL/$VERSION/"
+            echo "- https://jitpack.io/#Tinker-Digital-Ltd/tinker-payments-android-sdk/$VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -6,15 +6,27 @@ Requires Android 6.0 (minSdk 23). The Play billing permission comes from the SDK
 
 ## Install
 
+From Maven Central:
+
 ```kotlin
-repositories { mavenLocal(); mavenCentral(); google() }
+repositories { google(); mavenCentral() }
 
 dependencies {
-    implementation("co.ke.tinker:payments-android:0.2.1")
+    implementation("ke.co.tinker:payments-android:0.2.2")
 }
 ```
 
-Version 0.2.1 is published to Maven local only: clone `https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk` and run `./gradlew :payments-android:publishToMavenLocal`.
+Or from JitPack, which serves the same build:
+
+```kotlin
+repositories { google(); mavenCentral(); maven("https://jitpack.io") }
+
+dependencies {
+    implementation("com.github.Tinker-Digital-Ltd:tinker-payments-android-sdk:0.2.2")
+}
+```
+
+To work on the SDK itself, run `./gradlew :payments-android:publishToMavenLocal` and use `co.ke.tinker:payments-android:0.2.2` with `mavenLocal()`.
 
 ## Quick start
 
@@ -189,3 +201,9 @@ MIT, see `LICENSE`.
 ```
 ./gradlew :payments-android:test :payments-android:assembleRelease :sample:assembleDebug
 ```
+
+## Releasing
+
+Set `sdkVersion` in `payments-android/build.gradle.kts`, merge to `main`, then push a tag with the same version. The Release workflow runs the tests and lint, builds the tag on JitPack, builds and signs the same tag for Maven Central, checks the two archives match, publishes, and checks the public archives match. A version already published is skipped. Run the workflow by hand with no tag for a dry run that publishes nothing.
+
+Maven Central needs these secrets in the `maven-central` environment: `CENTRAL_USERNAME` and `CENTRAL_PASSWORD` (a Central Portal user token), `SIGNING_KEY` (ASCII-armored private key) and `SIGNING_PASSWORD`.

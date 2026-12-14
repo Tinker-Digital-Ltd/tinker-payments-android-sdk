@@ -1,11 +1,13 @@
 plugins {
     id("com.android.library")
     `maven-publish`
+    signing
 }
 
-val sdkVersion = "0.2.1"
+val sdkVersion = "0.2.2"
 
-group = "co.ke.tinker"
+val centralRelease = providers.gradleProperty("centralRelease").isPresent
+group = if (centralRelease) "ke.co.tinker" else "co.ke.tinker"
 version = sdkVersion
 
 android {
@@ -34,6 +36,7 @@ android {
     publishing {
         singleVariant("release") {
             withSourcesJar()
+            if (centralRelease) withJavadocJar()
         }
     }
 }
@@ -51,15 +54,35 @@ dependencies {
 
 afterEvaluate {
     publishing {
+        if (centralRelease) {
+            repositories {
+                maven {
+                    name = "central"
+                    url = layout.buildDirectory.dir("central").get().asFile.toURI()
+                }
+            }
+        }
         publications {
             register<MavenPublication>("release") {
                 from(components["release"])
-                groupId = "co.ke.tinker"
                 artifactId = "payments-android"
                 version = sdkVersion
                 pom {
                     name.set("Tinker Payments Android SDK")
-                    url.set("https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk")
+                    description.set("Android SDK for Tinker payments and Google Play in-app purchases.")
+                    val repository = "https://github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk"
+                    url.set(repository)
+                    developers {
+                        developer {
+                            name.set("Tinker Digital Ltd")
+                            url.set("https://tinker.co.ke")
+                        }
+                    }
+                    scm {
+                        url.set(repository)
+                        connection.set("scm:git:$repository.git")
+                        developerConnection.set("scm:git:ssh://git@github.com/Tinker-Digital-Ltd/tinker-payments-android-sdk.git")
+                    }
                     licenses {
                         license {
                             name.set("MIT License")
@@ -68,6 +91,12 @@ afterEvaluate {
                     }
                 }
             }
+        }
+    }
+    providers.environmentVariable("SIGNING_KEY").orNull?.takeIf { it.isNotBlank() }?.let { key ->
+        signing {
+            useInMemoryPgpKeys(key, providers.environmentVariable("SIGNING_PASSWORD").orNull)
+            sign(publishing.publications["release"])
         }
     }
 }
