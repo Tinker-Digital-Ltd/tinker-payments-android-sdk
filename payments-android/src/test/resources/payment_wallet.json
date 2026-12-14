@@ -1,0 +1,19 @@
+{
+  "success": true,
+  "data": {
+    "id": "4ec953c1-887c-5859-9877-a4d023f920e3",
+    "type": "payment",
+    "status": "pending",
+    "amount": 25,
+    "currency": "USD",
+    "method": "google_pay",
+    "entitlement_ids": ["pro"],
+    "next_action": {
+      "type": "wallet",
+      "client_secret": "pi_3Abc_secret_xyz",
+      "publishable_key": "pk_test_abc123",
+      "country": "US",
+      "merchant_name": "Acme"
+    }
+  }
+}

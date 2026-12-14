@@ -119,14 +119,37 @@ internal class FakePage : PaymentPage {
     }
 }
 
+internal class FakeWallet : WalletGateway {
+    override val appName = "Sample App"
+    var ready = true
+    var readyFails = false
+    var paymentData: String? = null
+    var failure: WalletFailure? = null
+    val requests = mutableListOf<String>()
+    val environments = mutableListOf<Boolean>()
+
+    override suspend fun isReady(test: Boolean, request: String): Boolean {
+        if (readyFails) error("no play services")
+        return ready
+    }
+
+    override suspend fun load(activity: Activity, test: Boolean, request: String): String? {
+        requests += request
+        environments += test
+        failure?.let { throw it }
+        return paymentData
+    }
+}
+
 internal class Harness(scope: CoroutineScope, val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1)) {
     val transport = FakeTransport()
     val billing = FakeBilling()
     val page = FakePage()
+    val wallet = FakeWallet()
     val store = MemoryStore()
     val logs = mutableListOf<String>()
     val errors = mutableListOf<String>()
-    val core = TinkerCore("pk_test_abc", null, "0.2.0", transport, billing, page, store, scope, updates, { errors += it }) { logs += it }
+    val core = TinkerCore("pk_test_abc", null, "0.2.0", transport, billing, page, wallet, store, scope, updates, { errors += it }) { logs += it }
 
     init {
         transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))

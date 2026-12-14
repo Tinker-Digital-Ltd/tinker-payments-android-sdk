@@ -49,9 +49,9 @@ class UseStoreBillingError : TinkerError(
         "in Purchase rules in the Tinker dashboard.",
 )
 
-/** Wallet payment methods (Apple Pay, Google Pay) are not supported by this SDK version. */
+/** The wallet method is not available on Android: only Google Pay is. Offer a method from [Tinker.paymentMethods]. */
 class WalletNotSupportedError(val method: String) :
-    TinkerError("The wallet method '$method' is not supported yet. Offer a method from Tinker.paymentMethods(), which leaves wallets out.")
+    TinkerError("The wallet method '$method' is not available on Android. Offer a method from Tinker.paymentMethods().")
 
 internal fun billingCodeName(code: Int) = when (code) {
     Code.SERVICE_TIMEOUT -> "SERVICE_TIMEOUT"

@@ -53,7 +53,7 @@ object Tinker {
                 override fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
             }
             TinkerCore(
-                publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(),
+                publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(), GooglePayWallet(app),
                 store, scope, updates, logError, log,
             )
         }
@@ -98,13 +98,14 @@ object Tinker {
         replacementMode: ReplacementMode = ReplacementMode.WITH_TIME_PRORATION,
     ): PurchaseResult = core().purchase(activity, pkg, replacing, replacementMode)
 
-    /** The Tinker Pay methods, optionally for a [currency] (ISO 4217) and [country] (ISO 3166 alpha-2). Needs [logIn]. Wallet methods are left out. */
+    /** The Tinker Pay methods, optionally for a [currency] (ISO 4217) and [country] (ISO 3166 alpha-2). Needs [logIn]. `google_pay` is listed only when the device can pay with it; `apple_pay` is always left out. */
     suspend fun paymentMethods(currency: String? = null, country: String? = null): List<PaymentMethod> =
         core().pay.paymentMethods(currency, country)
 
     /**
      * Pays for [pkg] through Tinker Pay with one of [paymentMethods]; needs [logIn]. For `redirect` methods it opens
-     * the payment page in a Custom Tab, for `await_customer` methods (mobile money) the customer confirms on their phone.
+     * the payment page in a Custom Tab, for `await_customer` methods (mobile money) the customer confirms on their phone,
+     * for `google_pay` it shows Google Pay's sheet (no setup in your code) and confirms the card with Stripe.
      * Digital goods in the app are sold with [purchase] instead.
      */
     suspend fun pay(activity: Activity, pkg: Package, method: PaymentMethod, details: PaymentDetails = PaymentDetails()): PaymentResult =

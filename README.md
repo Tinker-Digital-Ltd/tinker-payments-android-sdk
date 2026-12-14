@@ -97,7 +97,7 @@ Use `purchase` for digital goods and subscriptions in the app: Google Play requi
 Tinker Pay needs a signed-in customer (`logIn` first; anonymous customers get `LoginRequiredError`).
 
 ```kotlin
-val methods = Tinker.paymentMethods("KES", country = "KE")      // both optional; wallets are left out
+val methods = Tinker.paymentMethods("KES", country = "KE")      // both optional; `google_pay` appears only on devices that can use it
 val mobileMoney = methods.first { it.method == "mobile_money" }
 when (val result = Tinker.pay(activity, pkg, mobileMoney, PaymentDetails(phone = "254712345678"))) {
     is PaymentResult.Success -> unlock(result.customerInfo)
@@ -109,7 +109,13 @@ when (val result = Tinker.pay(activity, pkg, mobileMoney, PaymentDetails(phone =
 
 `method.fields` lists what to collect first (email, phone, name, country) and send in `PaymentDetails`. `pay` also takes a product ID instead of a package. Redirect methods (cards, bank, hosted checkout) open a Custom Tab, or the browser if there is none, and the SDK watches the payment until it is final, then brings the app back. Mobile money waits up to two minutes for the customer to confirm on their phone. Nothing to set up: no URL scheme or app link. Bringing the app back is best effort, since Android may refuse it from the background; the SDK still returns once the customer reopens the app.
 
-Cancel a Tinker-billed subscription at period end with `Tinker.cancelSubscription(id)` (the id of a subscription payment is the subscription ID). For Play subscriptions Tinker answers `STORE_BILLED_SUBSCRIPTION`: use `Tinker.showManageSubscriptions(activity, pkg)`. Apple Pay and Google Pay are not supported in this version.
+Cancel a Tinker-billed subscription at period end with `Tinker.cancelSubscription(id)` (the id of a subscription payment is the subscription ID). For Play subscriptions Tinker answers `STORE_BILLED_SUBSCRIPTION`: use `Tinker.showManageSubscriptions(activity, pkg)`.
+
+### Google Pay
+
+Nothing to add in code or manifest: `Tinker.paymentMethods()` lists `google_pay` when the device can pay with it, and `Tinker.pay(activity, pkg, googlePay)` shows Google Pay's sheet, confirms the card with Stripe and watches the payment like any other method. Dismissing the sheet returns `Cancelled`. A card that needs 3-D Secure opens it in a Custom Tab. The result is always read from Tinker, never from the device.
+
+Setup is on the account side: Google Pay must be enabled on the connected Stripe account. A `pk_test_` Stripe key uses Google Pay's test environment (use a physical device with a Google account and a test card); production needs Google Pay production access for your app (Integration type: Gateway) in the [Google Pay & Wallet Console](https://pay.google.com/business/console). `apple_pay` is never listed on Android; passing it to `pay` throws `WalletNotSupportedError`.
 
 ## Errors
 
@@ -124,7 +130,7 @@ All errors extend `TinkerError` and say what to do:
 | `ProductUnavailableError` | Play did not return the product; names it and what to check |
 | `LoginRequiredError` | Tinker Pay was used without `logIn` |
 | `UseStoreBillingError` | Tinker refused Tinker Pay for a digital product in the app; use `purchase` |
-| `WalletNotSupportedError` | A wallet method was passed to `pay` |
+| `WalletNotSupportedError` | `apple_pay` was passed to `pay` |
 | `NothingToReplaceError` | `replacing` names a subscription the customer does not own |
 
 If posting a purchase fails after payment, the purchase stays unacknowledged and is reported again the next time billing connects. Google refunds unacknowledged purchases after three days.
@@ -139,7 +145,7 @@ Steps: create the products and base plans in Play Console and make them active, 
 
 ## Limits
 
-- Apple Pay, Google Pay and paywalls are not part of this version.
+- Paywalls are not part of this version.
 - Purchases are made with the subscription's base-plan offer; promotional offers are not selected.
 - Dates in `CustomerInfo` are ISO-8601 strings.
 

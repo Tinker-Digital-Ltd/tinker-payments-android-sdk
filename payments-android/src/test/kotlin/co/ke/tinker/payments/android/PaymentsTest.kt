@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.json.JSONObject
 import org.junit.Test
 
 class PaymentsTest {
@@ -34,11 +35,21 @@ class PaymentsTest {
     @Test
     fun walletMethodsAreLeftOutAndRequestsCarryTheQuery() = runTest {
         val h = loggedIn(Harness(eagerScope()))
+        h.wallet.ready = false
         h.transport.on("GET client/payment_methods?currency=USD&country=KE", 200, fixture("payment_methods_usd.json"))
         val methods = h.core.pay.paymentMethods("USD", "KE")
         assertEquals(listOf("checkout", "bnpl"), methods.map { it.method })
         assertEquals(listOf(PaymentField("email", true)), methods.first().fields)
         assertEquals("Bearer tok-1", h.transport.requests.last().headers["Authorization"])
+    }
+
+    @Test
+    fun googlePayIsListedOnlyWhenTheDeviceIsReady() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("GET client/payment_methods", 200, fixture("payment_methods_usd.json"))
+        assertEquals(listOf("checkout", "google_pay", "bnpl"), h.core.pay.paymentMethods(null, null).map { it.method })
+        h.wallet.readyFails = true
+        assertEquals(listOf("checkout", "bnpl"), h.core.pay.paymentMethods(null, null).map { it.method })
     }
 
     @Test
@@ -69,7 +80,7 @@ class PaymentsTest {
     }
 
     @Test
-    fun walletMethodsAreRefused() = runTest {
+    fun applePayIsRefusedOnAndroid() = runTest {
         val h = loggedIn(Harness(eagerScope()))
         try {
             h.core.pay.pay(activity, target, PaymentMethod("apple_pay", "Apple Pay", emptyList(), "wallet"), PaymentDetails())
@@ -78,6 +89,100 @@ class PaymentsTest {
             assertEquals("apple_pay", e.method)
         }
         assertTrue(h.transport.requestsTo("POST client/payments").isEmpty())
+    }
+
+    private val googlePay = PaymentMethod("google_pay", "Google Pay", emptyList(), "wallet")
+    private val confirmRoute = "POST payment_intents/pi_3Abc/confirm"
+    private val paymentData = """{"paymentMethodData":{"tokenizationData":{"token":"{\"id\":\"tok_123\",\"object\":\"token\"}"}}}"""
+
+    private fun walletHarness(h: Harness, confirm: String? = """{"status":"succeeded"}""", status: Int = 200): Harness {
+        h.transport.on("POST client/payments", 201, fixture("payment_wallet.json"))
+        h.wallet.paymentData = paymentData
+        confirm?.let { h.transport.on(confirmRoute, status, it) }
+        return h
+    }
+
+    @Test
+    fun googlePayConfirmsTheTokenWithStripeAndReturnsSuccessWhenPaid() = runTest {
+        val h = walletHarness(loggedIn(Harness(eagerScope())))
+        h.statuses(pending, success)
+
+        val result = h.core.pay.pay(activity, target, googlePay, PaymentDetails())
+
+        assertEquals("pro", (result as PaymentResult.Success).customerInfo.entitlements.active.keys.single())
+        assertEquals("google_pay", h.transport.bodyOf("POST client/payments").getString("method"))
+        val request = JSONObject(h.wallet.requests.single())
+        val transaction = request.getJSONObject("transactionInfo")
+        assertEquals("25.00", transaction.getString("totalPrice"))
+        assertEquals("USD", transaction.getString("currencyCode"))
+        assertEquals("US", transaction.getString("countryCode"))
+        assertEquals("Acme", request.getJSONObject("merchantInfo").getString("merchantName"))
+        val gateway = request.getJSONArray("allowedPaymentMethods").getJSONObject(0)
+            .getJSONObject("tokenizationSpecification").getJSONObject("parameters")
+        assertEquals("stripe", gateway.getString("gateway"))
+        assertEquals("pk_test_abc123", gateway.getString("stripe:publishableKey"))
+        assertEquals(listOf(true), h.wallet.environments)
+        val stripe = h.transport.requestsTo(confirmRoute).single()
+        assertEquals("Bearer pk_test_abc123", stripe.headers["Authorization"])
+        assertEquals("https://api.stripe.com/v1/payment_intents/pi_3Abc/confirm", stripe.url)
+        val form = stripe.body!!.split("&")
+        assertTrue("client_secret=pi_3Abc_secret_xyz" in form)
+        assertTrue("payment_method_data[type]=card" in form)
+        assertTrue("payment_method_data[card][token]=tok_123" in form)
+        assertTrue(form.any { it.startsWith("return_url=https%3A%2F%2F") && it.endsWith("%3Fpayment%3D4ec953c1-887c-5859-9877-a4d023f920e3") })
+        assertTrue(h.page.opened.isEmpty())
+    }
+
+    @Test
+    fun googlePayFallsBackToTheDeviceCountryAndTheAppName() = runTest {
+        val h = walletHarness(loggedIn(Harness(eagerScope())))
+        val body = JSONObject(fixture("payment_wallet.json"))
+        body.getJSONObject("data").getJSONObject("next_action").remove("country")
+        body.getJSONObject("data").getJSONObject("next_action").remove("merchant_name")
+        h.transport.on("POST client/payments", 201, body.toString())
+        h.statuses(success)
+        h.core.pay.pay(activity, target, googlePay, PaymentDetails())
+        val request = JSONObject(h.wallet.requests.single())
+        assertEquals("Sample App", request.getJSONObject("merchantInfo").getString("merchantName"))
+        assertTrue(request.getJSONObject("transactionInfo").getString("countryCode").isNotEmpty())
+    }
+
+    @Test
+    fun dismissingTheGooglePaySheetCancels() = runTest {
+        val h = walletHarness(loggedIn(Harness(eagerScope())), confirm = null)
+        h.wallet.paymentData = null
+        assertEquals(PaymentResult.Cancelled, h.core.pay.pay(activity, target, googlePay, PaymentDetails()))
+        assertTrue(h.transport.requestsTo(confirmRoute).isEmpty())
+    }
+
+    @Test
+    fun aDeclinedConfirmationFails() = runTest {
+        val h = walletHarness(loggedIn(Harness(eagerScope())), """{"error":{"code":"card_declined","message":"Declined"}}""", 402)
+        assertEquals(PaymentResult.Failed("card_declined"), h.core.pay.pay(activity, target, googlePay, PaymentDetails()))
+        assertTrue(h.transport.requestsTo(statusRoute).isEmpty())
+    }
+
+    @Test
+    fun aSheetErrorFails() = runTest {
+        val h = walletHarness(loggedIn(Harness(eagerScope())), confirm = null)
+        h.wallet.failure = WalletFailure(10)
+        assertEquals(PaymentResult.Failed("wallet_error"), h.core.pay.pay(activity, target, googlePay, PaymentDetails()))
+    }
+
+    @Test
+    fun threeDSecureRedirectOpensThePageAndWaitsForSuccess() = runTest {
+        val h = walletHarness(
+            loggedIn(Harness(eagerScope())),
+            """{"status":"requires_action","next_action":{"type":"redirect_to_url","redirect_to_url":{"url":"https://hooks.stripe.com/3d_secure/1"}}}""",
+        )
+        h.statuses(pending, success)
+        h.page.session.returned.complete(Unit)
+
+        val result = h.core.pay.pay(activity, target, googlePay, PaymentDetails())
+
+        assertTrue(result is PaymentResult.Success)
+        assertEquals(listOf("https://hooks.stripe.com/3d_secure/1"), h.page.opened)
+        assertEquals(1, h.page.session.finished)
     }
 
     @Test

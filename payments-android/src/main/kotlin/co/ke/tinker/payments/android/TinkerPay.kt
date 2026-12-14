@@ -3,13 +3,19 @@ package co.ke.tinker.payments.android
 import android.app.Activity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 
 internal class TinkerPay(
     private val api: ApiClient,
     private val identity: Identity,
     private val page: PaymentPage,
+    private val wallet: WalletGateway,
+    private val transport: HttpTransport,
+    private val testMode: Boolean,
     private val customerInfo: suspend () -> CustomerInfo,
     private val acceptCustomer: suspend (JSONObject) -> CustomerInfo,
 ) {
@@ -21,7 +27,13 @@ internal class TinkerPay(
         requireLogin()
         val query = listOfNotNull(currency?.let { "currency=$it" }, country?.let { "country=$it" }).joinToString("&")
         val methods = api.call("GET", "client/payment_methods" + if (query.isEmpty()) "" else "?$query").getJSONArray("methods")
-        return List(methods.length()) { parsePaymentMethod(methods.getJSONObject(it)) }.filter { it.completes != "wallet" }
+        val all = List(methods.length()) { parsePaymentMethod(methods.getJSONObject(it)) }
+        val googlePay = all.any { it.method == GOOGLE_PAY } && try {
+            wallet.isReady(testMode, readyToPayRequest())
+        } catch (e: Exception) {
+            false
+        }
+        return all.filter { it.completes != "wallet" || (it.method == GOOGLE_PAY && googlePay) }
     }
 
     suspend fun pay(
@@ -31,12 +43,69 @@ internal class TinkerPay(
         details: PaymentDetails,
     ): PaymentResult {
         requireLogin()
-        if (method.completes == "wallet") throw WalletNotSupportedError(method.method)
+        if (method.completes == "wallet" && method.method != GOOGLE_PAY) throw WalletNotSupportedError(method.method)
         val body = target.put("method", method.method)
         mapOf("phone" to details.phone, "email" to details.email, "name" to details.name, "country" to details.country)
             .forEach { (key, value) -> value?.let { body.put(key, it) } }
-        return settle(activity, parseClientPayment(start(body, UUID.randomUUID().toString())))
+        val payment = parseClientPayment(start(body, UUID.randomUUID().toString()))
+        return if (method.completes == "wallet") payWithWallet(activity, payment) else settle(activity, payment)
     }
+
+    private suspend fun payWithWallet(activity: Activity, payment: ClientPayment): PaymentResult {
+        val action = payment.nextAction
+        val clientSecret = action?.text("client_secret")
+        val key = action?.text("publishable_key")
+        if (clientSecret == null || key == null || payment.amount == null || payment.currency == null) {
+            throw ApiError(200, "WALLET_ACTION_MISSING", "Tinker did not return the data Google Pay needs. Check that Google Pay is enabled on the Stripe account.")
+        }
+        val request = paymentDataRequest(
+            key,
+            payment.amount,
+            payment.currency,
+            action.text("country") ?: Locale.getDefault().country.ifEmpty { "US" },
+            action.text("merchant_name") ?: wallet.appName,
+        )
+        val token = try {
+            stripeTokenId(wallet.load(activity, key.startsWith("pk_test_"), request) ?: return PaymentResult.Cancelled)
+        } catch (e: WalletFailure) {
+            return PaymentResult.Failed("wallet_error")
+        } catch (e: JSONException) {
+            return PaymentResult.Failed("wallet_error")
+        }
+        val form = mapOf(
+            "client_secret" to clientSecret,
+            "payment_method_data[type]" to "card",
+            "payment_method_data[card][token]" to token,
+            "return_url" to "$RETURN_PAGE?payment=${encode(payment.id)}",
+        ).entries.joinToString("&") { "${it.key}=${encode(it.value)}" }
+        val reply = try {
+            transport.execute(
+                HttpRequest(
+                    "POST",
+                    "https://api.stripe.com/v1/payment_intents/${encode(clientSecret.substringBefore("_secret_"))}/confirm",
+                    mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/x-www-form-urlencoded"),
+                    form,
+                ),
+            )
+        } catch (e: IOException) {
+            throw NetworkError(e)
+        }
+        val intent = try {
+            JSONObject(reply.body)
+        } catch (e: JSONException) {
+            JSONObject()
+        }
+        val status = intent.text("status") ?: "failed"
+        val redirect = intent.optJSONObject("next_action")?.optJSONObject("redirect_to_url")?.text("url")
+        return when {
+            reply.status !in 200..299 -> PaymentResult.Failed(intent.optJSONObject("error")?.text("code") ?: "failed")
+            status == "requires_action" && redirect != null -> settle(activity, payment.copy(nextActionType = "redirect", nextActionUrl = redirect))
+            status in CONFIRMED -> settle(activity, payment.copy(nextActionType = "await_customer", nextActionUrl = null))
+            else -> PaymentResult.Failed(status)
+        }
+    }
+
+    private fun JSONObject.text(key: String) = if (isNull(key)) null else optString(key).ifEmpty { null }
 
     suspend fun cancelSubscription(id: String): CustomerInfo {
         requireLogin()
@@ -124,6 +193,9 @@ internal class TinkerPay(
         const val AWAIT_WAIT_MS = 2 * 60_000L
         const val MAX_START_ATTEMPTS = 5
         const val REFRESH_ATTEMPTS = 4
+        const val GOOGLE_PAY = "google_pay"
+        const val RETURN_PAGE = "https://tinkerpayments.com/pay/return"
+        val CONFIRMED = setOf("succeeded", "processing", "requires_capture")
         const val CUSTOMER_LEFT = "customer_left"
         val PAID = setOf("success", "captured", "authorised")
         val FINAL = PAID + setOf("failed", "expired", "cancelled", "blocked", "refunded", "partially_refunded", "reversed")
