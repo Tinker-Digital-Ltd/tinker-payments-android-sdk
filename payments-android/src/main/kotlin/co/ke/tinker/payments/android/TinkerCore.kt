@@ -359,7 +359,7 @@ internal class TinkerCore(
                     BillingResponseCode.USER_CANCELED -> return@withLock PurchaseResult.UserCancelled
                     else -> fail(result.responseCode)
                 }
-                val purchase = checkout.pick(result)
+                val purchase = checkout.pick(result)?.also { checkout.token = it.token }
                     ?: if (deferred) return@withLock PurchaseResult.Pending else throw BillingUnavailableError(BillingResponseCode.ERROR)
                 val started = epoch.get()
                 val info = try {
@@ -445,7 +445,7 @@ internal class TinkerCore(
     private suspend fun postQuietly(purchase: StorePurchase) {
         if (!purchase.isPurchased && !purchase.isPending) return
         val started = epoch.get()
-        val checkout = inFlight?.takeIf { it.sku in purchase.productIds && purchase.token != it.oldToken }
+        val checkout = inFlight?.takeIf { it.token == purchase.token }
         if (tryPost(purchase, checkout?.offeringId, checkout?.playId)) return
         retryLater(purchase, checkout?.offeringId, checkout?.playId, started)
     }
@@ -535,6 +535,8 @@ internal class TinkerCore(
         val offeringId: String?,
         val playId: String,
     ) {
+        var token: String? = null
+
         fun pick(update: PurchaseUpdate) = update.purchases.firstOrNull { sku in it.productIds && it.token != oldToken && (it.isPurchased || it.isPending) }
 
         fun owns(update: PurchaseUpdate) = deferredFrom != null && update.purchases.isEmpty() ||

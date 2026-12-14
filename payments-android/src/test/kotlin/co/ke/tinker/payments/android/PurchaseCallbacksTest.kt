@@ -122,6 +122,26 @@ class PurchaseCallbacksTest {
     }
 
     @Test
+    fun anotherPurchaseOfTheSameProductDoesNotInheritTheCheckoutBasePlan() = runTest {
+        val h = Harness(eagerScope())
+        val (target, _) = h.checkout()
+        val gate = CompletableDeferred<Unit>()
+        h.transport.gate = gate
+        val result = async(start = CoroutineStart.UNDISPATCHED) { h.core.purchase(activity, target, null, ReplacementMode.WITH_TIME_PRORATION) }
+        h.billing.onPurchasesUpdated(update(purchase("tok-p", "pro", pending)))
+        advanceUntilIdle()
+        h.billing.onPurchasesUpdated(update(purchase("tok-annual", "pro")))
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.Pending, result.await())
+        val bodies = h.transport.requestsTo("POST client/purchases").indices.map { h.transport.bodyOf("POST client/purchases", it) }
+        val other = bodies.single { it.getString("purchase_token") == "tok-annual" }
+        assertEquals("pro", other.getString("store_product_id"))
+        assertTrue(!other.has("presented_offering_id"))
+        assertEquals("pro:monthly", bodies.first { it.getString("purchase_token") == "tok-p" }.getString("store_product_id"))
+    }
+
+    @Test
     fun aCompletionBeforeThePendingPostStartsIsPostedOnce() = runTest {
         val h = Harness(eagerScope())
         val (target, _) = h.checkout()
