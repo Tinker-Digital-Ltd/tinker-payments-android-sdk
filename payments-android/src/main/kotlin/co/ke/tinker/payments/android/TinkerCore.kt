@@ -84,7 +84,7 @@ internal class TinkerCore(
     val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load)
     private var epoch = 0
     private val purchaseLock = Mutex()
-    private var inFlight: CompletableDeferred<PurchaseUpdate>? = null
+    private var inFlight: Pair<String, CompletableDeferred<PurchaseUpdate>>? = null
     private val reported = mutableSetOf<Pair<List<String>, List<String>>>()
     private var cached: CustomerInfo? = null
     private var lastOfferings: CustomerOfferings? = null
@@ -251,8 +251,9 @@ internal class TinkerCore(
         }
 
         return purchaseLock.withLock {
+            val sku = parsePlayId(pkg.product).first
             val update = CompletableDeferred<PurchaseUpdate>()
-            inFlight = update
+            inFlight = sku to update
             try {
                 val launchCode = billing.launch(activity, storeProduct, pkg.offerToken, accountId, replacement)
                 if (launchCode != BillingResponseCode.OK) throw BillingUnavailableError(launchCode)
@@ -262,9 +263,15 @@ internal class TinkerCore(
                     BillingResponseCode.USER_CANCELED -> return@withLock PurchaseResult.UserCancelled
                     else -> throw BillingUnavailableError(result.responseCode)
                 }
-                val purchase = result.purchases.firstOrNull { it.isPurchased || it.isPending }
+                val purchase = result.purchases.firstOrNull { sku in it.productIds && (it.isPurchased || it.isPending) }
                     ?: throw BillingUnavailableError(BillingResponseCode.ERROR)
-                val info = post(purchase, pkg.offeringIdentifier, playId)
+                val started = epoch
+                val info = try {
+                    post(purchase, pkg.offeringIdentifier, playId)
+                } catch (e: Exception) {
+                    retryLater(purchase, pkg.offeringIdentifier, playId, started)
+                    throw e
+                }
                 if (purchase.isPending) PurchaseResult.Pending else PurchaseResult.Success(info)
             } finally {
                 inFlight = null
@@ -310,12 +317,12 @@ internal class TinkerCore(
     }
 
     private fun handleUpdate(update: PurchaseUpdate) {
-        val waiting = inFlight
-        if (waiting != null) {
-            waiting.complete(update)
-            return
-        }
-        if (update.responseCode == BillingResponseCode.OK) scope.launch { update.purchases.forEach { postQuietly(it) } }
+        val (product, waiting) = inFlight ?: (null to null)
+        val ours = waiting != null && (update.responseCode != BillingResponseCode.OK || update.purchases.any { product in it.productIds })
+        if (ours) waiting?.complete(update)
+        if (update.responseCode != BillingResponseCode.OK) return
+        val rest = if (ours) update.purchases.filter { product !in it.productIds } else update.purchases
+        if (rest.isNotEmpty()) scope.launch { rest.forEach { postQuietly(it) } }
     }
 
     private suspend fun syncUnacknowledged(purchases: suspend () -> List<StorePurchase>) {
@@ -331,17 +338,21 @@ internal class TinkerCore(
     private suspend fun postQuietly(purchase: StorePurchase) {
         if (!purchase.isPurchased && !purchase.isPending) return
         val started = epoch
-        if (tryPost(purchase)) return
+        if (tryPost(purchase, null, null)) return
+        retryLater(purchase, null, null, started)
+    }
+
+    private fun retryLater(purchase: StorePurchase, offeringId: String?, productId: String?, started: Int) {
         scope.launch {
             for (wait in POST_RETRY_MS) {
                 delay(wait)
-                if (started != epoch || tryPost(purchase)) return@launch
+                if (started != epoch || tryPost(purchase, offeringId, productId)) return@launch
             }
         }
     }
 
-    private suspend fun tryPost(purchase: StorePurchase): Boolean = try {
-        post(purchase, null, null)
+    private suspend fun tryPost(purchase: StorePurchase, offeringId: String?, productId: String?): Boolean = try {
+        post(purchase, offeringId, productId)
         true
     } catch (e: CancellationException) {
         throw e

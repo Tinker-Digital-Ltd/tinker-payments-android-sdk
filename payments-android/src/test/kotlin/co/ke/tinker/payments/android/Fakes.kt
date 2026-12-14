@@ -64,6 +64,7 @@ internal class FakeBilling : BillingGateway {
     var owned: List<StorePurchase> = emptyList()
     var launchCode = BillingResponseCode.OK
     var outcome: PurchaseUpdate = PurchaseUpdate(BillingResponseCode.USER_CANCELED, emptyList())
+    var preceding: List<PurchaseUpdate> = emptyList()
     val launches = mutableListOf<Launch>()
     val queriedIds = mutableListOf<Pair<List<String>, List<String>>>()
 
@@ -86,7 +87,10 @@ internal class FakeBilling : BillingGateway {
 
     override suspend fun launch(activity: Activity, product: StoreProduct, offerToken: String?, accountId: String, replacement: Replacement?): Int {
         launches += Launch(product, offerToken, accountId, replacement)
-        if (launchCode == BillingResponseCode.OK) onPurchasesUpdated(outcome)
+        if (launchCode == BillingResponseCode.OK) {
+            preceding.forEach(onPurchasesUpdated)
+            onPurchasesUpdated(outcome)
+        }
         return launchCode
     }
 

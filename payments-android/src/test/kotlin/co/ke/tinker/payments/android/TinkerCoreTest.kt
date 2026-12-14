@@ -198,6 +198,64 @@ class TinkerCoreTest {
     }
 
     @Test
+    fun aPurchaseWhoseFirstPostFailsStillRetriesInTheSameSession() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-x", "pro")))
+        h.transport.on("POST client/purchases", 502, """{"success":false,"error":{"code":"STORE_UNAVAILABLE","message":"try again"}}""")
+        h.transport.then("POST client/purchases", 200, fixture("customer_pro.json"))
+        try {
+            h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+            fail()
+        } catch (e: ApiError) {
+            assertEquals("STORE_UNAVAILABLE", e.code)
+        }
+        assertEquals(1, h.transport.requestsTo("POST client/purchases").size)
+        advanceTimeBy(5_001)
+        assertEquals(2, h.transport.requestsTo("POST client/purchases").size)
+        assertEquals("tok-x", h.transport.bodyOf("POST client/purchases", 1).getString("purchase_token"))
+        advanceTimeBy(3_600_000)
+        assertEquals(2, h.transport.requestsTo("POST client/purchases").size)
+    }
+
+    @Test
+    fun anUpdateForAnotherProductDuringACheckoutDoesNotCompleteIt() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.preceding = listOf(PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-other", "coins_100"))))
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-pro", "pro")))
+        val result = h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+        advanceUntilIdle()
+        assertTrue(result is PurchaseResult.Success)
+        val bodies = h.transport.requestsTo("POST client/purchases").indices.map { h.transport.bodyOf("POST client/purchases", it) }
+        assertEquals(setOf("tok-pro", "tok-other"), bodies.map { it.getString("purchase_token") }.toSet())
+        assertEquals(2, bodies.size)
+        assertEquals("pro:monthly", bodies.first { it.getString("purchase_token") == "tok-pro" }.getString("store_product_id"))
+        assertEquals("coins_100", bodies.first { it.getString("purchase_token") == "tok-other" }.getString("store_product_id"))
+    }
+
+    @Test
+    fun anUpdateWithTheBoughtProductAndAnotherPostsEachOnce() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.outcome = PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-other", "coins_100"), purchase("tok-pro", "pro")))
+        h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+        advanceUntilIdle()
+        assertEquals(listOf("tok-other", "tok-pro"), h.transport.requestsTo("POST client/purchases").indices.map { h.transport.bodyOf("POST client/purchases", it).getString("purchase_token") }.sorted())
+    }
+
+    @Test
+    fun aCancelledLaunchStillCompletesTheCheckoutAfterAnUnrelatedUpdate() = runTest {
+        val h = Harness(eagerScope())
+        val pkg = h.package_("monthly")
+        h.billing.preceding = listOf(PurchaseUpdate(BillingResponseCode.OK, listOf(purchase("tok-other", "coins_100"))))
+        val result = h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION)
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.UserCancelled, result)
+        assertEquals(listOf("tok-other"), h.transport.requestsTo("POST client/purchases").indices.map { h.transport.bodyOf("POST client/purchases", it).getString("purchase_token") })
+    }
+
+    @Test
     fun failedPostSurfacesTheBackendError() = runTest {
         val h = Harness(eagerScope())
         val pkg = h.package_("monthly")
