@@ -7,7 +7,7 @@ plugins {
 val sdkVersion = "0.2.2"
 
 val centralRelease = providers.gradleProperty("centralRelease").isPresent
-group = if (centralRelease) "ke.co.tinker" else "co.ke.tinker"
+group = "ke.co.tinker"
 version = sdkVersion
 
 android {

@@ -26,7 +26,7 @@ dependencies {
 }
 ```
 
-To work on the SDK itself, run `./gradlew :payments-android:publishToMavenLocal` and use `co.ke.tinker:payments-android:0.2.2` with `mavenLocal()`.
+To work on the SDK itself, run `./gradlew :payments-android:publishToMavenLocal` and use the Maven Central coordinates with `mavenLocal()`.
 
 ## Quick start
 

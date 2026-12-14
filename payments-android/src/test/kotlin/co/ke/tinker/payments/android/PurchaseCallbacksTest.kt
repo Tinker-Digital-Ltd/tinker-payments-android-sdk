@@ -38,6 +38,57 @@ class PurchaseCallbacksTest {
     }
 
     @Test
+    fun aResyncPostsTheCompletionOverTheCachedPendingState() = runTest {
+        val h = Harness(eagerScope())
+        val (target, _) = h.checkout()
+        val result = async(start = CoroutineStart.UNDISPATCHED) { h.core.purchase(activity, target, null, ReplacementMode.WITH_TIME_PRORATION) }
+        h.billing.onPurchasesUpdated(update(purchase("tok-p", "pro", pending)))
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.Pending, result.await())
+        h.billing.owned = listOf(purchase("tok-p", "pro"))
+        h.core.resync()
+        advanceUntilIdle()
+        assertEquals(listOf("tok-p", "tok-p"), h.tokens())
+    }
+
+    private fun basePlanChange(mode: ReplacementMode) = runTest {
+        val h = Harness(eagerScope())
+        val old = h.pkg("monthly")
+        val target = h.pkg("annual")
+        h.billing.owned = listOf(purchase("tok-old", "pro", acknowledged = true))
+        h.billing.respond = false
+        h.core.customerInfo()
+        val result = async(start = CoroutineStart.UNDISPATCHED) { runCatching { h.core.purchase(activity, target, old, mode) } }
+        h.billing.onPurchasesUpdated(update(purchase("tok-old", "pro", acknowledged = true)))
+        advanceUntilIdle()
+        assertTrue(!result.isCompleted)
+        h.billing.onPurchasesUpdated(PurchaseUpdate(BillingResponseCode.USER_CANCELED, emptyList()))
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.UserCancelled, result.await().getOrNull())
+    }
+
+    @Test
+    fun theExistingPurchaseDoesNotCompleteACancelledDeferredBasePlanChange() = basePlanChange(ReplacementMode.DEFERRED)
+
+    @Test
+    fun theExistingPurchaseDoesNotCompleteACancelledBasePlanChange() = basePlanChange(ReplacementMode.WITH_TIME_PRORATION)
+
+    @Test
+    fun aDeferredBasePlanChangeIsPendingAndPostsTheNewToken() = runTest {
+        val h = Harness(eagerScope())
+        val old = h.pkg("monthly")
+        val target = h.pkg("annual")
+        h.billing.owned = listOf(purchase("tok-old", "pro", acknowledged = true))
+        h.billing.respond = false
+        h.core.customerInfo()
+        val result = async(start = CoroutineStart.UNDISPATCHED) { runCatching { h.core.purchase(activity, target, old, ReplacementMode.DEFERRED) } }
+        h.billing.onPurchasesUpdated(update(purchase("tok-new", "pro")))
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.Pending, result.await().getOrNull())
+        assertEquals(listOf("tok-new"), h.tokens())
+    }
+
+    @Test
     fun aCompletionBeforeThePendingPostStartsIsPostedOnce() = runTest {
         val h = Harness(eagerScope())
         val (target, _) = h.checkout()
