@@ -125,7 +125,7 @@ Setup is on the account side: Google Pay must be enabled on the connected Stripe
 val info = Tinker.presentPaywall(activity, offering = "default")
 ```
 
-Opens Tinker's hosted paywall (`https://tinkerpayments.com/paywall`) for the offering (the current one when `offering` is null) in a Custom Tab and returns the refreshed `CustomerInfo` when the customer comes back to the app. It needs `logIn` (the page identifies the customer by the token in the URL; anonymous customers get `LoginRequiredError`). The customer returns to Tinker's own return page by default; pass `returnUrl` (`https`, for example an app link) to land in your app. Purchases on the hosted paywall are paid through Tinker Pay, not Google Play, so Play's rules for digital goods still apply to what you sell there.
+Opens Tinker's hosted paywall (`https://tinkerpayments.com/paywall`) for the offering (the current one when `offering` is null) in a Custom Tab (pass `paywallBaseUrl` to `Tinker.configure` to open another site, for example `http://10.0.2.2:3000`) and returns the refreshed `CustomerInfo` when the customer comes back to the app. It needs `logIn` (the page identifies the customer by the token in the URL fragment, which never reaches a server or a `Referer` header, and the SDK never logs the URL; anonymous customers get `LoginRequiredError`). The customer returns to Tinker's own return page by default; pass `returnUrl` (`https`, for example an app link) to land in your app. Purchases on the hosted paywall are paid through Tinker Pay, not Google Play, so Play's rules for digital goods still apply to what you sell there.
 
 ## Errors
 

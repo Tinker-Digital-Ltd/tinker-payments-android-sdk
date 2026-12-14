@@ -174,6 +174,7 @@ internal class Harness(
     scope: CoroutineScope,
     val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1),
     key: String = "pk_live_abc",
+    paywallBaseUrl: String? = null,
 ) {
     val transport = FakeTransport()
     val billing = FakeBilling()
@@ -183,7 +184,7 @@ internal class Harness(
     val store = MemoryStore()
     val logs = mutableListOf<String>()
     val errors = mutableListOf<String>()
-    val core = TinkerCore(key, null, "0.2.0", transport, billing, page, wallet, testStore, store, scope, updates, { errors += it }) { logs += it }
+    val core = TinkerCore(key, null, "0.2.0", transport, billing, page, wallet, testStore, store, scope, paywallBaseUrl, updates, { errors += it }) { logs += it }
 
     init {
         transport.on("GET client/customer", 200, fixture("customer_anonymous.json"))

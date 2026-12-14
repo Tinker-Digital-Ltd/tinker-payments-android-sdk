@@ -118,7 +118,7 @@ class PaymentsTest {
         val info = h.core.presentPaywall(activity, "default offer", "https://app.example.com/back?a=1")
         assertEquals("user_42", info.externalCustomerId)
         assertEquals(
-            "https://tinkerpayments.com/paywall?pk=pk_live_abc&token=tok-1&return_url=https%3A%2F%2Fapp.example.com%2Fback%3Fa%3D1&offering=default%20offer",
+            "https://tinkerpayments.com/paywall?pk=pk_live_abc&return_url=https%3A%2F%2Fapp.example.com%2Fback%3Fa%3D1&offering=default%20offer#token=tok-1",
             h.page.opened.single(),
         )
         assertEquals(1, h.page.session.finished)
@@ -129,7 +129,36 @@ class PaymentsTest {
         val h = loggedIn(Harness(eagerScope()))
         h.page.session.returned.complete(Unit)
         h.core.presentPaywall(activity, null, null)
-        assertEquals("https://tinkerpayments.com/paywall?pk=pk_live_abc&token=tok-1&return_url=https%3A%2F%2Ftinkerpayments.com%2Fpay%2Freturn", h.page.opened.single())
+        assertEquals("https://tinkerpayments.com/paywall?pk=pk_live_abc&return_url=https%3A%2F%2Ftinkerpayments.com%2Fpay%2Freturn#token=tok-1", h.page.opened.single())
+    }
+
+    @Test
+    fun presentPaywallEncodesTheTokenInTheFragmentOnly() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/login", 200, fixture("customer_anonymous.json"))
+        h.core.logIn("a+b/c=d.e&f")
+        h.transport.on("GET client/customer", 200, fixture("customer_pro.json"))
+        h.page.session.returned.complete(Unit)
+        h.core.presentPaywall(activity, null, null)
+        val url = h.page.opened.single()
+        assertEquals("token=a%2Bb%2Fc%3Dd.e%26f", url.substringAfter('#'))
+        assertFalse(url.substringBefore('#').contains("token"))
+    }
+
+    @Test
+    fun presentPaywallOpensTheConfiguredSiteAndReturnsThere() = runTest {
+        val h = loggedIn(Harness(eagerScope(), paywallBaseUrl = "http://10.0.2.2:3000/"))
+        h.page.session.returned.complete(Unit)
+        h.core.presentPaywall(activity, null, null)
+        assertEquals("http://10.0.2.2:3000/paywall?pk=pk_live_abc&return_url=http%3A%2F%2F10.0.2.2%3A3000%2Fpay%2Freturn#token=tok-1", h.page.opened.single())
+    }
+
+    @Test
+    fun presentPaywallNeverLogsTheTokenOrTheUrl() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.page.session.returned.complete(Unit)
+        h.core.presentPaywall(activity, "default", null)
+        assertFalse((h.logs + h.errors).any { "tok-1" in it || "paywall" in it })
     }
 
     @Test

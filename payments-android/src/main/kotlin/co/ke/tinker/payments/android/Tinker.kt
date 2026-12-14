@@ -41,19 +41,20 @@ object Tinker {
      * to Google Play, reports purchases not acknowledged yet and starts listening for purchases.
      *
      * Calling it again with the same key, base URL and log level does nothing. A different key reconfigures with a separate identity;
-     * a different base URL or log level rebuilds the SDK for the same customer.
+     * a different base URL, paywall URL or log level rebuilds the SDK for the same customer.
      * A key that does not start with `pk_` does not throw: every later call fails with [NotConfiguredError].
      *
      * @param baseUrl overrides the API address, for example `http://10.0.2.2:8080` for a backend on the host of an emulator.
+     * @param paywallBaseUrl overrides the site that hosts the paywall (default `https://tinkerpayments.com`), for example `http://10.0.2.2:3000`.
      * @param logLevel defaults to [LogLevel.DEBUG] in debuggable builds and [LogLevel.OFF] otherwise.
      */
-    fun configure(context: Context, publicKey: String, baseUrl: String? = null, logLevel: LogLevel? = null) {
+    fun configure(context: Context, publicKey: String, baseUrl: String? = null, logLevel: LogLevel? = null, paywallBaseUrl: String? = null) {
         val app = context.applicationContext
         val debuggable = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val level = logLevel ?: if (debuggable) LogLevel.DEBUG else LogLevel.OFF
         val logError: (String) -> Unit = if (level != LogLevel.OFF) { message -> Log.e("Tinker", message) } else { _ -> }
         if (hooked.compareAndSet(false, true)) (app as? Application)?.registerActivityLifecycleCallbacks(Foreground { configuration.resync() })
-        configuration.configure(publicKey, logError, baseUrl, level) {
+        configuration.configure(publicKey, logError, baseUrl, level, paywallBaseUrl) {
             val log: (String) -> Unit = if (level == LogLevel.DEBUG) { message -> Log.d("Tinker", message) } else { _ -> }
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val name = "tinker_payments_$publicKey"
@@ -65,7 +66,7 @@ object Tinker {
             }
             TinkerCore(
                 publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(), GooglePayWallet(app), AlertTestStoreDialog(),
-                store, scope, updates, logError, log,
+                store, scope, paywallBaseUrl, updates, logError, log,
             )
         }
     }
@@ -193,8 +194,8 @@ internal class Configuration(private val updates: MutableSharedFlow<CustomerInfo
     fun core(): TinkerCore = core ?: throw NotConfiguredError(error ?: "Tinker is not configured. Call Tinker.configure(context, publicKey) at app start.")
 
     @Synchronized
-    fun configure(publicKey: String, logError: (String) -> Unit, baseUrl: String? = null, level: LogLevel = LogLevel.OFF, create: () -> TinkerCore) {
-        val next = listOf(publicKey, baseUrl, level)
+    fun configure(publicKey: String, logError: (String) -> Unit, baseUrl: String? = null, level: LogLevel = LogLevel.OFF, paywallBaseUrl: String? = null, create: () -> TinkerCore) {
+        val next = listOf(publicKey, baseUrl, level, paywallBaseUrl)
         if (next == settings && core != null) return
         core?.close()
         core = null

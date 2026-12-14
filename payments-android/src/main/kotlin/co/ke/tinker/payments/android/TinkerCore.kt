@@ -86,6 +86,7 @@ internal class TinkerCore(
     private val testStore: TestStoreDialog,
     private val store: KeyValueStore,
     private val scope: CoroutineScope,
+    paywallBaseUrl: String? = null,
     private val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST),
     private val logError: (String) -> Unit = {},
     private val log: (String) -> Unit,
@@ -95,6 +96,7 @@ internal class TinkerCore(
         store.get(TOKEN),
     )
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
+    private val paywallBase = resolvePaywallBaseUrl(paywallBaseUrl)
     private val testMode = publicKey.startsWith("pk_test_")
     private val sheets = Sheets()
     val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load, sheets)
@@ -223,10 +225,10 @@ internal class TinkerCore(
 
     suspend fun presentPaywall(activity: Activity, offering: String?, returnUrl: String?): CustomerInfo {
         val token = identity.token ?: throw LoginRequiredError()
-        val query = listOfNotNull("pk" to publicKey, "token" to token, "return_url" to (returnUrl ?: PAYWALL_RETURN_URL), offering?.let { "offering" to it })
+        val query = listOfNotNull("pk" to publicKey, "return_url" to (returnUrl ?: "$paywallBase/pay/return"), offering?.let { "offering" to it })
             .joinToString("&") { "${it.first}=${encode(it.second)}" }
         sheets.exclusively(activity) {
-            val session = page.open(activity, "$PAYWALL_URL?$query")
+            val session = page.open(activity, "$paywallBase/paywall?$query#token=${encode(token)}")
             try {
                 session.returned.await()
             } finally {
