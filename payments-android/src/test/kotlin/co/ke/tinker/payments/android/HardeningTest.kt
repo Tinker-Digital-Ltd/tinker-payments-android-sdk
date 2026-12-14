@@ -104,7 +104,9 @@ class HardeningTest {
         h.wallet.paymentData = """{"paymentMethodData":{"tokenizationData":{"token":"{\"id\":\"tok_123\"}"}}}"""
         h.transport.on("POST payment_methods", 200, """{"id":"pm_1"}""")
         h.transport.on("POST payment_intents/pi_3Abc/confirm", -1, "")
-        h.transport.on("GET payment_intents/pi_3Abc?client_secret=pi_3Abc_secret_xyz", 200, """{"status":"succeeded"}""")
+        h.transport.on("GET payment_intents/pi_3Abc?client_secret=pi_3Abc_secret_xyz", -1, "")
+        h.transport.then("GET payment_intents/pi_3Abc?client_secret=pi_3Abc_secret_xyz", -1, "")
+        h.transport.then("GET payment_intents/pi_3Abc?client_secret=pi_3Abc_secret_xyz", 200, """{"status":"succeeded"}""")
         h.transport.on("GET client/payments/$paymentId", 200, fixture("payment_status_success.json"))
         h.transport.on("GET client/customer", 200, fixture("customer_pro.json"))
 

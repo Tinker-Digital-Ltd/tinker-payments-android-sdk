@@ -42,6 +42,8 @@ internal class StorePurchase(
     val isPending get() = state == Purchase.PurchaseState.PENDING
 }
 
+internal class ProductQueryError(val code: Int) : Exception("Play could not list the products: ${billingCodeName(code)} ($code)")
+
 internal class PurchaseUpdate(val responseCode: Int, val purchases: List<StorePurchase>)
 
 internal class Replacement(val oldPurchaseToken: String, val mode: Int)
@@ -153,7 +155,7 @@ internal class PlayBillingGateway(
                 .setProductList(ids.map { QueryProductDetailsParams.Product.newBuilder().setProductId(it).setProductType(type).build() })
                 .build()
             val result = client.queryProductDetails(params)
-            if (result.billingResult.responseCode != BillingResponseCode.OK) throw BillingUnavailableError(result.billingResult.responseCode)
+            if (result.billingResult.responseCode != BillingResponseCode.OK) throw ProductQueryError(result.billingResult.responseCode)
             result.productDetailsList.orEmpty().forEach { found[it.productId] = it.toStoreProduct() }
         }
         return found

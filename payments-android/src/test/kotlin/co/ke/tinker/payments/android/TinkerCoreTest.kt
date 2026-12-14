@@ -18,10 +18,21 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.json.JSONObject
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 class TinkerCoreTest {
     private val activity = Activity()
+    private val saved = Locale.getDefault()
+
+    @Before
+    fun usLocale() = Locale.setDefault(Locale.US)
+
+    @After
+    fun restoreLocale() = Locale.setDefault(saved)
+
 
     private suspend fun Harness.package_(identifier: String): Package {
         billing.available = playCatalog()
@@ -582,9 +593,9 @@ class TinkerCoreTest {
         h.billing.available = mapOf("coins_100" to playCatalog().getValue("coins_100"))
         val packages = h.core.offerings().current!!.packages.associateBy { it.identifier }
         assertTrue(packages.getValue("monthly").isAvailable)
-        assertEquals("KES 50.00", packages.getValue("monthly").formattedPrice)
-        assertEquals("KES 480.00", packages.getValue("annual").formattedPrice)
-        assertEquals("KES 10.00", packages.getValue("web_only").formattedPrice)
+        assertEquals("KES50.00", packages.getValue("monthly").formattedPrice)
+        assertEquals("KES480.00", packages.getValue("annual").formattedPrice)
+        assertEquals("KES10.00", packages.getValue("web_only").formattedPrice)
         assertEquals("P7D", packages.getValue("web_only").product.accessPeriod)
         assertTrue(packages.getValue("web_only").isAvailable)
         assertEquals("token-coins", packages.getValue("coins").offerToken)
@@ -627,7 +638,7 @@ class TinkerCoreTest {
         val h = Harness(eagerScope(), key = "pk_test_abc")
         val result = h.core.purchase(activity, h.testPackage(), null, ReplacementMode.WITH_TIME_PRORATION)
         assertEquals("user_42", (result as PurchaseResult.Success).customerInfo.externalCustomerId)
-        assertEquals(listOf("Pro monthly" to "KES 50.00"), h.testStore.asked)
+        assertEquals(listOf("Pro monthly" to "KES50.00"), h.testStore.asked)
         val body = h.transport.bodyOf("POST client/purchases")
         assertEquals(setOf("store", "offering", "package", "presented_offering_id"), body.keys().asSequence().toSet())
         assertEquals("TEST_STORE", body.getString("store"))

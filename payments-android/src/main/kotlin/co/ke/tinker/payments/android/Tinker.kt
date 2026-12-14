@@ -40,7 +40,8 @@ object Tinker {
      * Call once at app start, in `Application.onCreate` or later. Creates an anonymous customer on first run, connects
      * to Google Play, reports purchases not acknowledged yet and starts listening for purchases.
      *
-     * Calling it again with the same key does nothing. A different key reconfigures with a separate identity.
+     * Calling it again with the same key, base URL and log level does nothing. A different key reconfigures with a separate identity;
+     * a different base URL or log level rebuilds the SDK for the same customer.
      * A key that does not start with `pk_` does not throw: every later call fails with [NotConfiguredError].
      *
      * @param baseUrl overrides the API address, for example `http://10.0.2.2:8080` for a backend on the host of an emulator.
@@ -52,7 +53,7 @@ object Tinker {
         val level = logLevel ?: if (debuggable) LogLevel.DEBUG else LogLevel.OFF
         val logError: (String) -> Unit = if (level != LogLevel.OFF) { message -> Log.e("Tinker", message) } else { _ -> }
         if (hooked.compareAndSet(false, true)) (app as? Application)?.registerActivityLifecycleCallbacks(Foreground { configuration.resync() })
-        configuration.configure(publicKey, logError) {
+        configuration.configure(publicKey, logError, baseUrl, level) {
             val log: (String) -> Unit = if (level == LogLevel.DEBUG) { message -> Log.d("Tinker", message) } else { _ -> }
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val name = "tinker_payments_$publicKey"
@@ -179,7 +180,7 @@ internal class Foreground(private val onForeground: () -> Unit) : Application.Ac
 internal class Configuration(private val updates: MutableSharedFlow<CustomerInfo>) {
     @Volatile
     private var core: TinkerCore? = null
-    private var key: String? = null
+    private var settings: List<Any?>? = null
 
     @Volatile
     private var error: String? = null
@@ -191,12 +192,13 @@ internal class Configuration(private val updates: MutableSharedFlow<CustomerInfo
     fun core(): TinkerCore = core ?: throw NotConfiguredError(error ?: "Tinker is not configured. Call Tinker.configure(context, publicKey) at app start.")
 
     @Synchronized
-    fun configure(publicKey: String, logError: (String) -> Unit, create: () -> TinkerCore) {
-        if (publicKey == key && core != null) return
+    fun configure(publicKey: String, logError: (String) -> Unit, baseUrl: String? = null, level: LogLevel = LogLevel.OFF, create: () -> TinkerCore) {
+        val next = listOf(publicKey, baseUrl, level)
+        if (next == settings && core != null) return
         core?.close()
         core = null
-        key = null
-        updates.resetReplayCache()
+        if (settings?.first() != publicKey) updates.resetReplayCache()
+        settings = null
         if (!publicKey.startsWith("pk_")) {
             error = "The Tinker public key is invalid. A valid key starts with pk_test_ or pk_live_ and is shown in the Tinker dashboard."
             logError(error!!)
@@ -204,6 +206,6 @@ internal class Configuration(private val updates: MutableSharedFlow<CustomerInfo
         }
         error = null
         core = create().also { it.start() }
-        key = publicKey
+        settings = next
     }
 }

@@ -29,6 +29,11 @@ class ApiError(
     val retryAfter: Long? = null,
 ) : TinkerError(describe(httpStatus, code, message, requestId))
 
+internal const val PRESENTATION_IN_PROGRESS = "PRESENTATION_IN_PROGRESS"
+
+internal fun presentationInProgress() =
+    ApiError(0, PRESENTATION_IN_PROGRESS, "Another Tinker sheet is already showing. Wait for it to close before opening another.")
+
 /** Google Play Billing is not usable. [responseCode] is Play's `BillingResponseCode`. */
 class BillingUnavailableError(
     val responseCode: Int,

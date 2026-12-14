@@ -62,6 +62,7 @@ internal class FakeBilling : BillingGateway {
     var started = false
     var available: Map<String, StoreProduct> = emptyMap()
     var unavailableCode: Int? = null
+    var queryFailureCode: Int? = null
     var owned: List<StorePurchase> = emptyList()
     var launchCode = BillingResponseCode.OK
     var outcome: PurchaseUpdate = PurchaseUpdate(BillingResponseCode.USER_CANCELED, emptyList())
@@ -84,6 +85,7 @@ internal class FakeBilling : BillingGateway {
 
     override suspend fun products(subscriptionIds: List<String>, oneTimeIds: List<String>): Map<String, StoreProduct> {
         unavailableCode?.let { throw BillingUnavailableError(it) }
+        queryFailureCode?.let { throw ProductQueryError(it) }
         queriedIds += subscriptionIds to oneTimeIds
         return available.filterKeys { it in subscriptionIds || it in oneTimeIds }
     }
@@ -139,6 +141,7 @@ internal class FakeWallet : WalletGateway {
     var readyFails = false
     var paymentData: String? = null
     var failure: WalletFailure? = null
+    var gate: CompletableDeferred<Unit>? = null
     val requests = mutableListOf<String>()
     val environments = mutableListOf<Boolean>()
 
@@ -150,6 +153,7 @@ internal class FakeWallet : WalletGateway {
     override suspend fun load(activity: Activity, test: Boolean, request: String): String? {
         requests += request
         environments += test
+        gate?.await()
         failure?.let { throw it }
         return paymentData
     }
@@ -157,9 +161,11 @@ internal class FakeWallet : WalletGateway {
 
 internal class FakeTestStore : TestStoreDialog {
     var choice = TestChoice.PURCHASE
+    var gate: CompletableDeferred<Unit>? = null
     val asked = mutableListOf<Pair<String, String>>()
     override suspend fun ask(activity: Activity, productName: String, price: String): TestChoice {
         asked += productName to price
+        gate?.await()
         return choice
     }
 }

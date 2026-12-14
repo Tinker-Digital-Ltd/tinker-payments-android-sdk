@@ -182,6 +182,7 @@ class PaymentsTest {
         h.transport.on("POST client/payments", 201, fixture("payment_wallet.json"))
         h.wallet.paymentData = paymentData
         h.transport.on(methodRoute, 200, """{"id":"pm_1"}""")
+        h.transport.on("GET payment_intents/pi_3Abc?client_secret=pi_3Abc_secret_xyz", 200, """{"status":"requires_payment_method"}""")
         confirm?.let { h.transport.on(confirmRoute, status, it) }
         return h
     }

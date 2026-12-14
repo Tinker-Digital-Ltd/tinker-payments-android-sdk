@@ -16,7 +16,9 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
+import java.util.Currency
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
@@ -66,9 +68,12 @@ internal class FileStore(private val file: File) : KeyValueStore {
             temp.writeText(values.toString())
             if (fileIsGood && file.exists()) file.renameTo(backup)
             fileIsGood = temp.renameTo(file)
+            if (value == null && fileIsGood) backup.writeText(values.toString())
         }
     }
 }
+
+private class Parked(val purchase: StorePurchase, val offeringId: String?, val productId: String?)
 
 internal class TinkerCore(
     private val publicKey: String,
@@ -91,7 +96,12 @@ internal class TinkerCore(
     )
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
     private val testMode = publicKey.startsWith("pk_test_")
-    val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load)
+    private val sheets = Sheets()
+    val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load, sheets)
+    private val parked = ConcurrentHashMap<String, Parked>()
+
+    @Volatile
+    internal var now: () -> Long = { System.currentTimeMillis() }
     private val epoch = AtomicInteger()
     private val syncing = AtomicBoolean()
     private val unposted = ConcurrentHashMap.newKeySet<String>()
@@ -137,15 +147,21 @@ internal class TinkerCore(
         val previousProvider = identity.tokenProvider
         identity.token = customerToken
         identity.tokenProvider = provider
-        epoch.incrementAndGet()
+        val mine = epoch.incrementAndGet()
         lastOfferings = null
+        pay.forgetAttempts()
         return try {
-            load("POST", "client/login", JSONObject(), login = true).also { store.put(TOKEN, identity.token) }
+            load("POST", "client/login", JSONObject(), login = true).also {
+                store.put(TOKEN, identity.token)
+                resendParked()
+            }
         } catch (e: Throwable) {
-            epoch.incrementAndGet()
-            identity.token = previousToken
-            identity.tokenProvider = previousProvider
-            store.put(TOKEN, previousToken)
+            if (epoch.get() == mine) {
+                epoch.incrementAndGet()
+                identity.token = previousToken
+                identity.tokenProvider = previousProvider
+                store.put(TOKEN, previousToken)
+            }
             resync()
             throw e
         }
@@ -154,6 +170,7 @@ internal class TinkerCore(
     fun logOut() {
         epoch.incrementAndGet()
         lastOfferings = null
+        pay.forgetAttempts()
         identity.token = null
         identity.tokenProvider = null
         identity.anonymousId = newAnonymousId()
@@ -162,6 +179,18 @@ internal class TinkerCore(
         store.put(CUSTOMER_INFO, null)
         cached = null
         updates.resetReplayCache()
+        resendParked()
+    }
+
+    private fun resendParked() {
+        val items = parked.values.toList()
+        parked.clear()
+        items.forEach {
+            scope.launch {
+                val started = epoch.get()
+                if (!tryPost(it.purchase, it.offeringId, it.productId)) retryLater(it.purchase, it.offeringId, it.productId, started)
+            }
+        }
     }
 
     suspend fun customerInfo(): CustomerInfo = try {
@@ -182,7 +211,8 @@ internal class TinkerCore(
         val status = info.entitlements.all[identifier]
             ?: return EntitlementStatus(identifier, false, false, "NORMAL", null, null, null, null, null, null, null, null, false)
         val dates = listOfNotNull(status.expirationDate, status.gracePeriodExpirationDate).map(::epochMillis)
-        val now = maxOf(System.currentTimeMillis(), store.get(SERVER_TIME)?.toLongOrNull() ?: 0L)
+        val now = maxOf(now(), store.get(SERVER_TIME)?.toLongOrNull() ?: 0L)
+        store.put(SERVER_TIME, now.toString())
         val provable = null !in dates && dates.filterNotNull().let { it.isEmpty() || it.max() > now }
         return if (status.isActive && provable) status else status.copy(isActive = false, willRenew = false)
     }
@@ -195,11 +225,13 @@ internal class TinkerCore(
         val token = identity.token ?: throw LoginRequiredError()
         val query = listOfNotNull("pk" to publicKey, "token" to token, "return_url" to (returnUrl ?: PAYWALL_RETURN_URL), offering?.let { "offering" to it })
             .joinToString("&") { "${it.first}=${encode(it.second)}" }
-        val session = page.open(activity, "$PAYWALL_URL?$query")
-        try {
-            session.returned.await()
-        } finally {
-            session.finish()
+        sheets.exclusively {
+            val session = page.open(activity, "$PAYWALL_URL?$query")
+            try {
+                session.returned.await()
+            } finally {
+                session.finish()
+            }
         }
         return customerInfo()
     }
@@ -215,10 +247,15 @@ internal class TinkerCore(
         val products = raw.offerings.flatMap { it.packages }.map { it.product }.filter { it.playProductId != null }.distinctBy { it.playProductId }
         val subscriptionIds = products.filter { it.isSubscription }.map { parsePlayId(it).first }.distinct()
         val oneTimeIds = products.filterNot { it.isSubscription }.map { it.playProductId!! }.distinct()
+        var testStoreOpen = testMode
         val play = try {
             billing.products(subscriptionIds, oneTimeIds)
         } catch (e: BillingUnavailableError) {
             logError("Play products not loaded: ${e.message}")
+            null
+        } catch (e: ProductQueryError) {
+            logError("Play products not loaded: ${e.message}")
+            testStoreOpen = false
             null
         }
         val offerings = raw.offerings.map { offering ->
@@ -226,7 +263,7 @@ internal class TinkerCore(
                 offering.identifier,
                 offering.displayName,
                 offering.metadata,
-                offering.packages.map { toPackage(offering.identifier, it, play) },
+                offering.packages.map { toPackage(offering.identifier, it, play, testStoreOpen) },
             )
         }
         if (play != null) reportProducts(offerings.flatMap { it.packages })
@@ -239,12 +276,12 @@ internal class TinkerCore(
         return find(lastOfferings) ?: find(offerings()) ?: throw PackageNotFoundError(offering, identifier)
     }
 
-    private fun toPackage(offeringId: String, pkg: RawPackage, play: Map<String, StoreProduct>?): Package {
+    private fun toPackage(offeringId: String, pkg: RawPackage, play: Map<String, StoreProduct>?, testStoreOpen: Boolean): Package {
         val product = pkg.product
         val storeProduct = product.playProductId?.let { play?.get(parsePlayId(product).first) }
         val offer = storeProduct?.let { pickOffer(it.offers, parsePlayId(product).second) }
-        if (testMode && storeProduct == null) {
-            val price = String.format(Locale.ROOT, "%s %.2f", pkg.currency ?: product.currency, pkg.price ?: product.price)
+        if (testStoreOpen && storeProduct == null) {
+            val price = testStorePrice(pkg.price ?: product.price, pkg.currency ?: product.currency)
             return Package(pkg.identifier, pkg.billingPeriod, product, offeringId, null, price, true)
         }
         return Package(
@@ -310,7 +347,9 @@ internal class TinkerCore(
                 val info = try {
                     post(purchase, pkg.offeringIdentifier, playId)
                 } catch (e: Exception) {
-                    if (!isPermanent(e)) {
+                    if (isIdentityBound(e)) {
+                        parked[purchase.token] = Parked(purchase, pkg.offeringIdentifier, playId)
+                    } else if (!isPermanent(e)) {
                         unposted += purchase.token
                         retryLater(purchase, pkg.offeringIdentifier, playId, started)
                     }
@@ -326,7 +365,7 @@ internal class TinkerCore(
 
     private suspend fun testPurchase(activity: Activity, pkg: Package): PurchaseResult {
         log("Test store used for ${pkg.product.id}")
-        return when (testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty())) {
+        return when (sheets.exclusively { testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty()) }) {
             TestChoice.CANCEL -> PurchaseResult.UserCancelled
             TestChoice.FAIL -> throw BillingUnavailableError(
                 BillingResponseCode.ERROR,
@@ -404,7 +443,12 @@ internal class TinkerCore(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        if (isPermanent(e)) {
+        if (isIdentityBound(e)) {
+            logError("A purchase belongs to another customer; it is sent again after the next sign-in or launch: ${e.message}")
+            parked[purchase.token] = Parked(purchase, offeringId, productId)
+            unposted -= purchase.token
+            true
+        } else if (isPermanent(e)) {
             logError("Posting purchase failed for good: ${e.message}")
             unposted -= purchase.token
             true
@@ -414,6 +458,8 @@ internal class TinkerCore(
             false
         }
     }
+
+    private fun isIdentityBound(e: Exception) = e is ApiError && e.code in IDENTITY_BOUND
 
     private fun isPermanent(e: Exception) = e is ApiError && e.httpStatus in 400..499 && e.httpStatus != 429 && e.httpStatus != 408
 
@@ -454,6 +500,7 @@ internal class TinkerCore(
     private companion object {
         const val STORE = "PLAY_STORE"
         const val RESTORE_CHUNK = 100
+        val IDENTITY_BOUND = setOf("ACCOUNT_TOKEN_MISMATCH", "TRANSACTION_ALREADY_CLAIMED", "RECEIPT_ALREADY_IN_USE")
         val POST_RETRY_MS = listOf(5_000L, 30_000L, 300_000L)
         const val ANONYMOUS_ID = "anonymous_id"
         const val TOKEN = "customer_token"
@@ -461,3 +508,11 @@ internal class TinkerCore(
         const val SERVER_TIME = "server_time"
     }
 }
+
+internal fun testStorePrice(price: Double, currency: String, locale: Locale = Locale.getDefault()): String = runCatching {
+    NumberFormat.getCurrencyInstance(locale).apply {
+        this.currency = Currency.getInstance(currency.uppercase())
+        minimumFractionDigits = minorUnits(currency)
+        maximumFractionDigits = minorUnits(currency)
+    }.format(price)
+}.getOrElse { String.format(Locale.ROOT, "%s %.2f", currency, price) }

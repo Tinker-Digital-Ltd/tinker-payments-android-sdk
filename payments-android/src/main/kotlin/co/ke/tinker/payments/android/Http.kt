@@ -9,6 +9,22 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Locale
+import kotlin.math.ceil
+
+internal fun parseRetryAfter(value: String?, nowMs: Long = System.currentTimeMillis()): Long? {
+    val text = value?.trim() ?: return null
+    val seconds = if (Regex("""\d+(\.\d+)?""").matches(text)) {
+        text.toDouble()
+    } else {
+        val date = runCatching {
+            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply { isLenient = false }.parse(text)
+        }.getOrNull() ?: return null
+        (date.time - nowMs) / 1000.0
+    }
+    return if (seconds.isFinite() && seconds >= 0) ceil(seconds).toLong() else null
+}
 
 internal class HttpRequest(val method: String, val url: String, val headers: Map<String, String>, val body: String?)
 
@@ -32,7 +48,7 @@ internal class UrlConnectionTransport : HttpTransport {
             }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            HttpResponse(status, stream?.use { it.readBytes().decodeToString() }.orEmpty(), connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull(), connection.date.takeIf { it > 0 })
+            HttpResponse(status, stream?.use { it.readBytes().decodeToString() }.orEmpty(), parseRetryAfter(connection.getHeaderField("Retry-After")), connection.date.takeIf { it > 0 })
         } finally {
             connection.disconnect()
         }
