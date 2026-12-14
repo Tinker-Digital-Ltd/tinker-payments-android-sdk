@@ -9,6 +9,7 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import java.io.File
@@ -24,7 +25,7 @@ import java.io.File
  * ```
  */
 object Tinker {
-    private val updates = MutableSharedFlow<CustomerInfo>(replay = 1)
+    private val updates = MutableSharedFlow<CustomerInfo>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val configuration = Configuration(updates)
 

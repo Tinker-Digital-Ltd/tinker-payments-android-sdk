@@ -59,15 +59,19 @@ internal class ApiClient(
         body: JSONObject? = null,
         login: Boolean = false,
         extraHeaders: Map<String, String> = emptyMap(),
-    ): Reply = try {
-        send(method, path, body, login, extraHeaders)
-    } catch (e: ApiError) {
-        val provider = identity.tokenProvider
-        if (e.httpStatus != 401 || identity.token == null || provider == null) throw e
-        val token = provider()
-        identity.token = token
-        onTokenRefreshed(token)
-        send(method, path, body, login, extraHeaders)
+    ): Reply {
+        val sent = identity.token
+        return try {
+            send(method, path, body, login, extraHeaders)
+        } catch (e: ApiError) {
+            val provider = identity.tokenProvider
+            if (e.httpStatus != 401 || sent == null || provider == null) throw e
+            val token = provider()
+            if (identity.token != sent || identity.tokenProvider !== provider) throw e
+            identity.token = token
+            onTokenRefreshed(token)
+            send(method, path, body, login, extraHeaders)
+        }
     }
 
     private suspend fun send(method: String, path: String, body: JSONObject?, login: Boolean, extraHeaders: Map<String, String>): Reply {
@@ -95,7 +99,7 @@ internal class ApiClient(
         val json = try {
             if (response.body.isBlank()) JSONObject() else JSONObject(response.body)
         } catch (e: JSONException) {
-            throw ApiError(response.status, if (response.status >= 400) null else "INVALID_RESPONSE", "Unknown error")
+            throw ApiError(response.status, if (response.status >= 400) null else "INVALID_RESPONSE", "Unknown error", retryAfter = response.retryAfter)
         }
         if (response.status >= 400 || json.optBoolean("success", true).not()) {
             val error = json.optJSONObject("error")

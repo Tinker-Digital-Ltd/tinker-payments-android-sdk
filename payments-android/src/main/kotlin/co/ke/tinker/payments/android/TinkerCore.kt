@@ -6,6 +6,7 @@ import com.android.billingclient.api.BillingFlowParams.SubscriptionUpdateParams.
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -54,9 +55,11 @@ internal class FileStore(private val file: File) : KeyValueStore {
     @Synchronized
     override fun put(key: String, value: String?) {
         if (value == null) values.remove(key) else values.put(key, value)
-        val temp = File(file.path + ".tmp")
-        temp.writeText(values.toString())
-        temp.renameTo(file)
+        runCatching {
+            val temp = File(file.path + ".tmp")
+            temp.writeText(values.toString())
+            temp.renameTo(file)
+        }
     }
 }
 
@@ -71,7 +74,7 @@ internal class TinkerCore(
     private val testStore: TestStoreDialog,
     private val store: KeyValueStore,
     private val scope: CoroutineScope,
-    private val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1),
+    private val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST),
     private val logError: (String) -> Unit = {},
     private val log: (String) -> Unit,
 ) {
@@ -84,7 +87,7 @@ internal class TinkerCore(
     val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load)
     private var epoch = 0
     private val purchaseLock = Mutex()
-    private var inFlight: Pair<String, CompletableDeferred<PurchaseUpdate>>? = null
+    private var inFlight: Triple<String, CompletableDeferred<PurchaseUpdate>, Boolean>? = null
     private val reported = mutableSetOf<Pair<List<String>, List<String>>>()
     private var cached: CustomerInfo? = null
     private var lastOfferings: CustomerOfferings? = null
@@ -97,6 +100,7 @@ internal class TinkerCore(
     fun start() = billing.start()
 
     fun close() {
+        inFlight?.second?.complete(PurchaseUpdate(BillingResponseCode.SERVICE_DISCONNECTED, emptyList()))
         billing.stop()
         scope.cancel()
     }
@@ -111,6 +115,7 @@ internal class TinkerCore(
         identity.token = customerToken
         identity.tokenProvider = provider
         epoch++
+        lastOfferings = null
         return try {
             load("POST", "client/login", JSONObject(), login = true).also { store.put(TOKEN, identity.token) }
         } catch (e: Throwable) {
@@ -119,11 +124,14 @@ internal class TinkerCore(
             identity.tokenProvider = previousProvider
             store.put(TOKEN, previousToken)
             throw e
+        } finally {
+            scope.launch { syncUnacknowledged { billing.purchases() } }
         }
     }
 
     fun logOut() {
         epoch++
+        lastOfferings = null
         identity.token = null
         identity.tokenProvider = null
         identity.anonymousId = newAnonymousId()
@@ -178,6 +186,7 @@ internal class TinkerCore(
     }
 
     suspend fun offerings(): CustomerOfferings {
+        val started = epoch
         val raw = parseOfferings(api.call("GET", "client/offerings"))
         val products = raw.offerings.flatMap { it.packages }.map { it.product }.filter { it.playProductId != null }.distinctBy { it.playProductId }
         val subscriptionIds = products.filter { it.isSubscription }.map { parsePlayId(it).first }.distinct()
@@ -197,7 +206,7 @@ internal class TinkerCore(
             )
         }
         if (play != null) reportProducts(offerings.flatMap { it.packages })
-        return CustomerOfferings(raw.currentId, offerings, raw.experiment).also { lastOfferings = it }
+        return CustomerOfferings(raw.currentId, offerings, raw.experiment).also { if (started == epoch) lastOfferings = it }
     }
 
     suspend fun packageFor(offering: String, identifier: String): Package {
@@ -241,7 +250,7 @@ internal class TinkerCore(
     suspend fun purchase(activity: Activity, pkg: Package, replacing: Package?, mode: ReplacementMode): PurchaseResult {
         val playId = pkg.product.playProductId
         val storeProduct = pkg.storeProduct
-        if (pkg.isTestStore) return testPurchase(activity, pkg)
+        if (pkg.isTestStore && testMode) return testPurchase(activity, pkg)
         if (playId == null || storeProduct == null || !pkg.isAvailable) throw ProductUnavailableError(playId ?: pkg.product.id)
         val accountId = (cachedInfo() ?: customerInfo()).appAccountToken
         val replacement = replacing?.let { old ->
@@ -253,18 +262,26 @@ internal class TinkerCore(
         return purchaseLock.withLock {
             val sku = parsePlayId(pkg.product).first
             val update = CompletableDeferred<PurchaseUpdate>()
-            inFlight = sku to update
+            val deferred = replacement?.mode == ReplacementMode.DEFERRED.value
+            inFlight = Triple(sku, update, deferred)
+            suspend fun fail(code: Int): Nothing {
+                if (code == BillingResponseCode.ITEM_ALREADY_OWNED) {
+                    inFlight = null
+                    syncUnacknowledged { billing.purchases() }
+                }
+                throw BillingUnavailableError(code)
+            }
             try {
                 val launchCode = billing.launch(activity, storeProduct, pkg.offerToken, accountId, replacement)
-                if (launchCode != BillingResponseCode.OK) throw BillingUnavailableError(launchCode)
+                if (launchCode != BillingResponseCode.OK) fail(launchCode)
                 val result = update.await()
                 when (result.responseCode) {
                     BillingResponseCode.OK -> Unit
                     BillingResponseCode.USER_CANCELED -> return@withLock PurchaseResult.UserCancelled
-                    else -> throw BillingUnavailableError(result.responseCode)
+                    else -> fail(result.responseCode)
                 }
                 val purchase = result.purchases.firstOrNull { sku in it.productIds && (it.isPurchased || it.isPending) }
-                    ?: throw BillingUnavailableError(BillingResponseCode.ERROR)
+                    ?: if (deferred) return@withLock PurchaseResult.Pending else throw BillingUnavailableError(BillingResponseCode.ERROR)
                 val started = epoch
                 val info = try {
                     post(purchase, pkg.offeringIdentifier, playId)
@@ -317,8 +334,8 @@ internal class TinkerCore(
     }
 
     private fun handleUpdate(update: PurchaseUpdate) {
-        val (product, waiting) = inFlight ?: (null to null)
-        val ours = waiting != null && (update.responseCode != BillingResponseCode.OK || update.purchases.any { product in it.productIds })
+        val (product, waiting, deferred) = inFlight ?: Triple(null, null, false)
+        val ours = waiting != null && (update.responseCode != BillingResponseCode.OK || deferred || update.purchases.any { product in it.productIds })
         if (ours) waiting?.complete(update)
         if (update.responseCode != BillingResponseCode.OK) return
         val rest = if (ours) update.purchases.filter { product !in it.productIds } else update.purchases
@@ -327,7 +344,8 @@ internal class TinkerCore(
 
     private suspend fun syncUnacknowledged(purchases: suspend () -> List<StorePurchase>) {
         try {
-            purchases().filter { !it.isAcknowledged }.forEach { postQuietly(it) }
+            val busy = inFlight?.first
+            purchases().filter { !it.isAcknowledged && (busy == null || busy !in it.productIds) }.forEach { postQuietly(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -380,7 +398,7 @@ internal class TinkerCore(
         if (started != epoch) return info
         cached = info
         store.put(CUSTOMER_INFO, data.toString())
-        updates.emit(info)
+        updates.tryEmit(info)
         return info
     }
 
