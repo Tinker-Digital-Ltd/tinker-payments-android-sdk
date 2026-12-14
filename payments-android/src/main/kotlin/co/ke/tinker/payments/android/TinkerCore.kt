@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -86,7 +89,7 @@ internal class TinkerCore(
     private val testStore: TestStoreDialog,
     private val store: KeyValueStore,
     private val scope: CoroutineScope,
-    paywallBaseUrl: String? = null,
+    private val paywall: PaywallScreen,
     private val updates: MutableSharedFlow<CustomerInfo> = MutableSharedFlow(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST),
     private val logError: (String) -> Unit = {},
     private val log: (String) -> Unit,
@@ -96,7 +99,6 @@ internal class TinkerCore(
         store.get(TOKEN),
     )
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
-    private val paywallBase = resolvePaywallBaseUrl(paywallBaseUrl)
     private val testMode = publicKey.startsWith("pk_test_")
     private val sheets = Sheets()
     val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load, sheets)
@@ -223,19 +225,25 @@ internal class TinkerCore(
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }.parse(iso.take(19))?.time
     }.getOrNull()
 
-    suspend fun presentPaywall(activity: Activity, offering: String?, returnUrl: String?): CustomerInfo {
-        val token = identity.token ?: throw LoginRequiredError()
-        val query = listOfNotNull("pk" to publicKey, "return_url" to (returnUrl ?: "$paywallBase/pay/return"), offering?.let { "offering" to it })
-            .joinToString("&") { "${it.first}=${encode(it.second)}" }
-        sheets.exclusively(activity) {
-            val session = page.open(activity, "$paywallBase/paywall?$query#token=${encode(token)}")
-            try {
-                session.returned.await()
-            } finally {
-                session.finish()
-            }
+    suspend fun presentPaywall(activity: Activity, offering: String?): PaywallResult = sheets.exclusively(activity) {
+        val all = offerings()
+        val chosen = (if (offering == null) all.current else all.offerings.firstOrNull { it.identifier == offering })
+            ?: throw offeringUnavailable(offering?.let { "There is no offering \"$it\"." } ?: "There is no current offering.")
+        val job = currentCoroutineContext()
+        val scope = CoroutineScope(job + SupervisorJob(job[Job]))
+        val model = PaywallModel(
+            chosen, scope,
+            purchase = { screen, pkg -> purchase(screen, pkg, null, ReplacementMode.WITH_TIME_PRORATION, inPaywall = true) },
+            restorer = ::restorePurchases,
+        )
+        try {
+            if (model.rows.isEmpty()) throw offeringUnavailable("Offering \"${chosen.identifier}\" has no package that can be bought.")
+            paywall.show(activity, model)
+            model.result.await()
+        } finally {
+            model.dismiss()
+            scope.cancel()
         }
-        return customerInfo()
     }
 
     suspend fun setAttributes(attributes: Map<String, String?>): CustomerInfo {
@@ -310,10 +318,10 @@ internal class TinkerCore(
         }
     }
 
-    suspend fun purchase(activity: Activity, pkg: Package, replacing: Package?, mode: ReplacementMode): PurchaseResult {
+    suspend fun purchase(activity: Activity, pkg: Package, replacing: Package?, mode: ReplacementMode, inPaywall: Boolean = false): PurchaseResult {
         val playId = pkg.product.playProductId
         val storeProduct = pkg.storeProduct
-        if (pkg.isTestStore && testMode) return testPurchase(activity, pkg)
+        if (pkg.isTestStore && testMode) return testPurchase(activity, pkg, inPaywall)
         if (playId == null || storeProduct == null || !pkg.isAvailable) throw ProductUnavailableError(playId ?: pkg.product.id)
         activity.requireShowing()
         val accountId = (cachedInfo() ?: customerInfo()).appAccountToken
@@ -366,9 +374,10 @@ internal class TinkerCore(
         }
     }
 
-    private suspend fun testPurchase(activity: Activity, pkg: Package): PurchaseResult {
+    private suspend fun testPurchase(activity: Activity, pkg: Package, inPaywall: Boolean): PurchaseResult {
         log("Test store used for ${pkg.product.id}")
-        return when (sheets.exclusively(activity) { testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty()) }) {
+        val ask: suspend () -> TestChoice = { testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty()) }
+        return when (if (inPaywall) ask() else sheets.exclusively(activity, ask)) {
             TestChoice.CANCEL -> PurchaseResult.UserCancelled
             TestChoice.FAIL -> throw BillingUnavailableError(
                 BillingResponseCode.ERROR,

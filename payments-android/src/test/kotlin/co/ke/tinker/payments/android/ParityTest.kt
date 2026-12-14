@@ -125,7 +125,7 @@ class ParityTest {
                 assertEquals("PRESENTATION_UNAVAILABLE", e.code)
             }
         }
-        assertUnavailable { h.core.presentPaywall(gone, null, null) }
+        assertUnavailable { h.core.presentPaywall(gone, null) }
         assertUnavailable { h.core.pay.pay(gone, target, checkout, PaymentDetails()) }
         assertUnavailable { h.core.pay.pay(gone, target, googlePay, PaymentDetails()) }
         assertUnavailable { h.core.purchase(gone, pkg, null, ReplacementMode.WITH_TIME_PRORATION) }
@@ -141,16 +141,16 @@ class ParityTest {
         val pkg = h.core.offerings().current!!.packages.first { it.identifier == "web_only" }
         assertTrue(pkg.isTestStore)
 
-        val paywall = async(start = CoroutineStart.UNDISPATCHED) { h.core.presentPaywall(activity, null, null) }
-        assertBusy { h.core.presentPaywall(activity, null, null) }
+        val paywall = async(start = CoroutineStart.UNDISPATCHED) { h.core.presentPaywall(activity, null) }
+        assertBusy { h.core.presentPaywall(activity, null) }
         assertBusy { h.core.pay.pay(activity, target, checkout, PaymentDetails()) }
         assertBusy { h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION) }
-        h.page.session.returned.complete(Unit)
+        h.paywall.model.dismiss()
         paywall.await()
 
         h.testStore.gate = CompletableDeferred()
         val purchase = async(start = CoroutineStart.UNDISPATCHED) { h.core.purchase(activity, pkg, null, ReplacementMode.WITH_TIME_PRORATION) }
-        assertBusy { h.core.presentPaywall(activity, null, null) }
+        assertBusy { h.core.presentPaywall(activity, null) }
         h.testStore.gate!!.complete(Unit)
         purchase.await()
 
@@ -158,10 +158,12 @@ class ParityTest {
         h.transport.on(intentRoute, 200, """{"status":"requires_payment_method"}""")
         h.wallet.gate = CompletableDeferred()
         val wallet = async(start = CoroutineStart.UNDISPATCHED) { runCatching { h.core.pay.pay(activity, target, googlePay, PaymentDetails()) } }
-        assertBusy { h.core.presentPaywall(activity, null, null) }
+        assertBusy { h.core.presentPaywall(activity, null) }
         h.wallet.gate!!.complete(Unit)
         wallet.await()
-        h.core.presentPaywall(activity, null, null)
+        val last = async(start = CoroutineStart.UNDISPATCHED) { h.core.presentPaywall(activity, null) }
+        h.paywall.model.dismiss()
+        last.await()
     }
 
     @Test

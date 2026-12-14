@@ -4,7 +4,6 @@ package co.ke.tinker.payments.android
 enum class LogLevel { DEBUG, ERROR, OFF }
 
 private const val PRODUCTION_BASE_URL = "https://api.tinkerpayments.com"
-private const val PAYWALL_BASE_URL = "https://tinkerpayments.com"
 private const val SANDBOX_BASE_URL = "https://sandbox-api.tinkerpayments.com"
 
 internal fun resolveBaseUrl(publicKey: String, baseUrl: String?): String {
@@ -14,6 +13,3 @@ internal fun resolveBaseUrl(publicKey: String, baseUrl: String?): String {
     if (!url.endsWith("/v1")) url += "/v1"
     return "$url/"
 }
-
-internal fun resolvePaywallBaseUrl(paywallBaseUrl: String?): String =
-    (paywallBaseUrl?.trim().takeUnless { it.isNullOrEmpty() } ?: PAYWALL_BASE_URL).trimEnd('/')

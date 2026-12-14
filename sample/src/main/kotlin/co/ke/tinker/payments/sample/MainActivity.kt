@@ -13,6 +13,7 @@ import co.ke.tinker.payments.android.Package
 import co.ke.tinker.payments.android.PaymentDetails
 import co.ke.tinker.payments.android.PaymentMethod
 import co.ke.tinker.payments.android.PaymentResult
+import co.ke.tinker.payments.android.PaywallResult
 import co.ke.tinker.payments.android.PurchaseResult
 import co.ke.tinker.payments.android.Tinker
 import co.ke.tinker.payments.android.TinkerError
@@ -34,6 +35,7 @@ class MainActivity : Activity() {
         val key = EditText(this).apply { hint = "Public key (pk_test_...)"; inputType = InputType.TYPE_CLASS_TEXT }
         val url = EditText(this).apply { hint = "Base URL (optional, http://10.0.2.2:8080)"; inputType = InputType.TYPE_TEXT_VARIATION_URI }
         val load = Button(this).apply { text = "Load offerings" }
+        val paywall = Button(this).apply { text = "Show paywall" }
         val restore = Button(this).apply { text = "Restore purchases" }
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         status = TextView(this)
@@ -42,7 +44,7 @@ class MainActivity : Activity() {
         val contact = EditText(this).apply { hint = "Phone (mobile money) or email"; inputType = InputType.TYPE_CLASS_TEXT }
         val payWith = Button(this).apply { text = "Pay with Tinker Pay: log in and list methods" }
         methods = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listOf(key, url, load, restore, list, token, currency, contact, payWith, methods, status).forEach(root::addView)
+        listOf(key, url, load, paywall, restore, list, token, currency, contact, payWith, methods, status).forEach(root::addView)
         setContentView(ScrollView(this).apply { addView(root) })
 
         load.setOnClickListener {
@@ -56,6 +58,15 @@ class MainActivity : Activity() {
                 Tinker.logIn(token.text.toString().trim())
                 firstPackage = Tinker.offerings().current?.packages?.firstOrNull()
                 Tinker.paymentMethods(currency.text.toString().trim().uppercase()).forEach { addMethodButton(it, contact.text.toString().trim()) }
+            }
+        }
+        paywall.setOnClickListener {
+            ui {
+                when (val result = Tinker.presentPaywall(this@MainActivity)) {
+                    is PaywallResult.Purchased -> show(result.customerInfo)
+                    is PaywallResult.Restored -> show(result.customerInfo)
+                    PaywallResult.Dismissed -> status.text = "Paywall dismissed"
+                }
             }
         }
         restore.setOnClickListener { ui { show(Tinker.restorePurchases()) } }

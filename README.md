@@ -119,13 +119,21 @@ Nothing to add in code or manifest: `Tinker.paymentMethods()` lists `google_pay`
 
 Setup is on the account side: Google Pay must be enabled on the connected Stripe account. A `pk_test_` Stripe key uses Google Pay's test environment (use a physical device with a Google account and a test card); production needs Google Pay production access for your app (Integration type: Gateway) in the [Google Pay & Wallet Console](https://pay.google.com/business/console). `apple_pay` is never listed on Android; passing it to `pay` throws `WalletNotSupportedError`.
 
-## Hosted paywall
+## Paywall
 
 ```kotlin
-val info = Tinker.presentPaywall(activity, offering = "default")
+when (val result = Tinker.presentPaywall(activity)) {   // or presentPaywall(activity, offering = "default")
+    is PaywallResult.Purchased -> unlock(result.customerInfo)
+    is PaywallResult.Restored -> unlock(result.customerInfo)   // a restore found access this offering grants
+    PaywallResult.Dismissed -> Unit                            // closed without buying
+}
 ```
 
-Opens Tinker's hosted paywall (`https://tinkerpayments.com/paywall`) for the offering (the current one when `offering` is null) in a Custom Tab (pass `paywallBaseUrl` to `Tinker.configure` to open another site, for example `http://10.0.2.2:3000`) and returns the refreshed `CustomerInfo` when the customer comes back to the app. It needs `logIn` (the page identifies the customer by the token in the URL fragment, which never reaches a server or a `Referer` header, and the SDK never logs the URL; anonymous customers get `LoginRequiredError`). The customer returns to Tinker's own return page by default; pass `returnUrl` (`https`, for example an app link) to land in your app. Purchases on the hosted paywall are paid through Tinker Pay, not Google Play, so Play's rules for digital goods still apply to what you sell there.
+One call shows a native screen for the current offering (or the one you name): the offering's display name, a row per package that can be bought with its product name, Play's localised price and billing period, a Buy button for each, Restore purchases and Close. Set `title` and `subtitle` in the offering's metadata to show them above the packages. Buying runs `purchase`: the Play sheet, or the test-store dialog with a `pk_test_` key. A failure shows its message on the screen, which stays open for a retry; cancelling the Play sheet does too. A successful purchase or restore closes it. Restore closes only when the customer then has an active entitlement that one of the offering's products grants; otherwise the screen says nothing was found. It works for anonymous customers (no `logIn` needed), uses the system theme (light or dark), fonts and sizes, and has content descriptions on every control.
+
+A missing or empty offering, or one with no package that can be bought, throws `ApiError` with code `OFFERING_UNAVAILABLE` before anything shows.
+
+The screen is an SDK-owned `Activity` that the library manifest merges in; add nothing to yours. It handles rotation itself, and a recreation (dark mode, font size) re-attaches to the same paywall, so a purchase in flight is not lost. Call `presentPaywall` from a scope that outlives the caller's `Activity`, such as `viewModelScope`: cancelling the call closes the paywall.
 
 ## Errors
 
@@ -152,7 +160,7 @@ With a `pk_test_` key, a package Play has no product for (or any package when Pl
 
 ### One sheet at a time
 
-The payment page, the Google Pay sheet, the paywall and the test-store dialog share one slot. Starting another while one is showing throws `ApiError` with code `PRESENTATION_IN_PROGRESS`; wait for the first call to return.
+The payment page, the Google Pay sheet, the paywall and the test-store dialog share one slot (a purchase made inside the paywall may show the test-store dialog). Starting another while one is showing throws `ApiError` with code `PRESENTATION_IN_PROGRESS`; wait for the first call to return.
 
 Debug logging is on in debuggable builds and off otherwise; override with `configure(..., logLevel = LogLevel.DEBUG)`; `LogLevel.ERROR` logs failures only. Tokens are never logged.
 
@@ -164,7 +172,6 @@ Steps: create the products and base plans in Play Console and make them active, 
 
 ## Limits
 
-- `presentPaywall` opens the hosted web paywall; there is no native paywall UI.
 - Play renewals are seen on the next `customerInfo()`, not pushed.
 - Purchases are made with the subscription's base-plan offer; promotional offers are not selected.
 - Dates in `CustomerInfo` are ISO-8601 strings.

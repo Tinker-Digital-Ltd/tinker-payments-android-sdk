@@ -35,6 +35,8 @@ internal const val PRESENTATION_IN_PROGRESS = "PRESENTATION_IN_PROGRESS"
 internal fun presentationInProgress() =
     ApiError(0, PRESENTATION_IN_PROGRESS, "Another Tinker sheet is already showing. Wait for it to close before opening another.")
 
+internal fun offeringUnavailable(message: String) = ApiError(0, "OFFERING_UNAVAILABLE", message)
+
 internal fun Activity.requireShowing() {
     if (isFinishing || isDestroyed) {
         throw ApiError(0, "PRESENTATION_UNAVAILABLE", "The Activity is finishing or destroyed, so there is nowhere to show a Tinker sheet. Call from an Activity that is on screen.")
