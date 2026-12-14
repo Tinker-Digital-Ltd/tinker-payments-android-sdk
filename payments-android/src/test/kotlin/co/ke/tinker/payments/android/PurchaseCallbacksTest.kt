@@ -89,6 +89,39 @@ class PurchaseCallbacksTest {
     }
 
     @Test
+    fun aResyncDuringThePendingPostPostsTheCompletionWithItsOffering() = runTest {
+        val h = Harness(eagerScope())
+        val (target, _) = h.checkout()
+        val gate = CompletableDeferred<Unit>()
+        h.transport.gate = gate
+        val result = async(start = CoroutineStart.UNDISPATCHED) { h.core.purchase(activity, target, null, ReplacementMode.WITH_TIME_PRORATION) }
+        h.billing.onPurchasesUpdated(update(purchase("tok-p", "pro", pending)))
+        advanceUntilIdle()
+        h.billing.owned = listOf(purchase("tok-p", "pro"))
+        h.core.resync()
+        advanceUntilIdle()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.Pending, result.await())
+        assertEquals(listOf("tok-p", "tok-p"), h.tokens())
+        assertEquals(
+            h.transport.bodyOf("POST client/purchases", 0).optString("presented_offering_id"),
+            h.transport.bodyOf("POST client/purchases", 1).optString("presented_offering_id"),
+        )
+    }
+
+    @Test
+    fun twoPurchasesOfTheCheckoutProductInOneCallbackAreBothPosted() = runTest {
+        val h = Harness(eagerScope())
+        val (target, _) = h.checkout()
+        val result = async(start = CoroutineStart.UNDISPATCHED) { h.core.purchase(activity, target, null, ReplacementMode.WITH_TIME_PRORATION) }
+        h.billing.onPurchasesUpdated(update(purchase("tok-a", "pro"), purchase("tok-b", "pro")))
+        advanceUntilIdle()
+        assertTrue(result.await() is PurchaseResult.Success)
+        assertEquals(setOf("tok-a", "tok-b"), h.tokens().toSet())
+    }
+
+    @Test
     fun aCompletionBeforeThePendingPostStartsIsPostedOnce() = runTest {
         val h = Harness(eagerScope())
         val (target, _) = h.checkout()

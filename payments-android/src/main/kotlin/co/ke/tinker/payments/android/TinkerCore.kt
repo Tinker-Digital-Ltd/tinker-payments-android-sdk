@@ -341,7 +341,8 @@ internal class TinkerCore(
             val sku = parsePlayId(pkg.product).first
             val update = CompletableDeferred<PurchaseUpdate>()
             val deferred = replacement?.mode == ReplacementMode.DEFERRED.value
-            inFlight = Checkout(sku, update, replacement?.oldPurchaseToken, if (deferred) parsePlayId(replacing!!.product).first else null)
+            val checkout = Checkout(sku, update, replacement?.oldPurchaseToken, if (deferred) parsePlayId(replacing!!.product).first else null, pkg.offeringIdentifier, playId)
+            inFlight = checkout
             suspend fun fail(code: Int): Nothing {
                 if (code == BillingResponseCode.ITEM_ALREADY_OWNED) {
                     inFlight = null
@@ -358,7 +359,7 @@ internal class TinkerCore(
                     BillingResponseCode.USER_CANCELED -> return@withLock PurchaseResult.UserCancelled
                     else -> fail(result.responseCode)
                 }
-                val purchase = result.purchases.firstOrNull { sku in it.productIds && it.token != replacement?.oldPurchaseToken && (it.isPurchased || it.isPending) }
+                val purchase = checkout.pick(result)
                     ?: if (deferred) return@withLock PurchaseResult.Pending else throw BillingUnavailableError(BillingResponseCode.ERROR)
                 val started = epoch.get()
                 val info = try {
@@ -425,13 +426,14 @@ internal class TinkerCore(
         val ours = checkout != null && (!ok || checkout.owns(update))
         if (ours) checkout?.result?.complete(update)
         if (!ok) return
-        val rest = if (ours) update.purchases.filter { checkout?.sku !in it.productIds } else update.purchases
+        val taken = if (ours) checkout?.pick(update) else null
+        val rest = update.purchases.filter { it !== taken }
         if (rest.isNotEmpty()) scope.launch { rest.forEach { postQuietly(it) } }
     }
 
     private suspend fun syncUnacknowledged(purchases: suspend () -> List<StorePurchase>) {
         try {
-            val busy = inFlight?.sku
+            val busy = inFlight?.takeIf { !it.result.isCompleted }?.sku
             purchases().filter { !it.isAcknowledged && (busy == null || busy !in it.productIds) }.forEach { postQuietly(it) }
         } catch (e: CancellationException) {
             throw e
@@ -443,8 +445,9 @@ internal class TinkerCore(
     private suspend fun postQuietly(purchase: StorePurchase) {
         if (!purchase.isPurchased && !purchase.isPending) return
         val started = epoch.get()
-        if (tryPost(purchase, null, null)) return
-        retryLater(purchase, null, null, started)
+        val checkout = inFlight?.takeIf { it.sku in purchase.productIds && purchase.token != it.oldToken }
+        if (tryPost(purchase, checkout?.offeringId, checkout?.playId)) return
+        retryLater(purchase, checkout?.offeringId, checkout?.playId, started)
     }
 
     private fun retryLater(purchase: StorePurchase, offeringId: String?, productId: String?, started: Int) {
@@ -524,7 +527,16 @@ internal class TinkerCore(
         return if (product.isSubscription) splitPlayId(id) else id to null
     }
 
-    private class Checkout(val sku: String, val result: CompletableDeferred<PurchaseUpdate>, val oldToken: String?, val deferredFrom: String?) {
+    private class Checkout(
+        val sku: String,
+        val result: CompletableDeferred<PurchaseUpdate>,
+        val oldToken: String?,
+        val deferredFrom: String?,
+        val offeringId: String?,
+        val playId: String,
+    ) {
+        fun pick(update: PurchaseUpdate) = update.purchases.firstOrNull { sku in it.productIds && it.token != oldToken && (it.isPurchased || it.isPending) }
+
         fun owns(update: PurchaseUpdate) = deferredFrom != null && update.purchases.isEmpty() ||
             update.purchases.any { it.token != oldToken && (sku in it.productIds || deferredFrom != null && deferredFrom in it.productIds) }
     }
