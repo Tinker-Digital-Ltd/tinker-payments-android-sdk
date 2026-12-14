@@ -303,6 +303,22 @@ class TinkerCoreTest {
     }
 
     @Test
+    fun restoreWithoutBillingRefreshesTheCustomerOnlyWithATestKey() = runTest {
+        val test = Harness(eagerScope(), key = "pk_test_abc")
+        test.billing.unavailableCode = BillingResponseCode.BILLING_UNAVAILABLE
+        test.core.restorePurchases()
+        assertEquals(1, test.transport.requestsTo("GET client/customer").size)
+        val live = Harness(eagerScope())
+        live.billing.unavailableCode = BillingResponseCode.BILLING_UNAVAILABLE
+        try {
+            live.core.restorePurchases()
+            fail("expected BillingUnavailableError")
+        } catch (e: BillingUnavailableError) {
+            assertEquals(BillingResponseCode.BILLING_UNAVAILABLE, e.responseCode)
+        }
+    }
+
+    @Test
     fun startingConnectsBillingAndCatchesUpOnUnacknowledgedPurchases() = runTest {
         val h = Harness(eagerScope())
         h.billing.owned = listOf(purchase("tok-late", "coins_100"), purchase("tok-done", "coins_100", acknowledged = true))

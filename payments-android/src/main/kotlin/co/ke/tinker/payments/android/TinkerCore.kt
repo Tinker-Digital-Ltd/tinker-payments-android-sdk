@@ -241,7 +241,12 @@ internal class TinkerCore(
     }
 
     suspend fun restorePurchases(): CustomerInfo {
-        val owned = billing.purchases().filter { it.isPurchased }
+        val owned = try {
+            billing.purchases().filter { it.isPurchased }
+        } catch (e: BillingUnavailableError) {
+            if (!testKey) throw e
+            emptyList()
+        }
         if (owned.isEmpty()) return customerInfo()
         val entries = JSONArray()
         owned.forEach { purchase ->

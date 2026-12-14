@@ -87,7 +87,10 @@ internal class FakeBilling : BillingGateway {
         return launchCode
     }
 
-    override suspend fun purchases(): List<StorePurchase> = owned
+    override suspend fun purchases(): List<StorePurchase> {
+        unavailableCode?.let { throw BillingUnavailableError(it) }
+        return owned
+    }
 }
 
 internal fun purchase(token: String, productId: String, state: Int = Purchase.PurchaseState.PURCHASED, acknowledged: Boolean = false) =
