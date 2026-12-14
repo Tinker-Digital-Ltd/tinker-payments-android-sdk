@@ -25,6 +25,8 @@ val result = Tinker.purchase(activity, offerings.current!!.packages.first())
 if (Tinker.isEntitled("pro")) unlock()
 ```
 
+`configure` can run in `Application.onCreate` or later (a bridge may call it from JS or Dart). Calling it again with the same key does nothing; a different key starts over with a separate customer identity. A key that does not start with `pk_` does not throw: it is logged and every later call throws `NotConfiguredError` saying the key is invalid.
+
 `pk_test_` keys use the sandbox API, `pk_live_` keys the live API. To use a local backend, pass `baseUrl`, for example `http://10.0.2.2:8080` from an emulator (the app must allow cleartext HTTP for it).
 
 ## Identifying customers
@@ -84,6 +86,10 @@ Sends the purchases Play lists for the signed-in Google account to Tinker.
 
 The SDK listens for Play purchase updates and, each time it connects to Play, reports every purchase that is not acknowledged yet. This covers renewals, pending purchases that completed, and flows interrupted by an app kill or a failed network call.
 
+## For bridges (Flutter, React Native)
+
+`toJson()` on `CustomerInfo`, `EntitlementStatus`, `CustomerOfferings`, `Offering`, `Package`, `Product` and `PaymentMethod` returns the backend's snake_case shape as plain maps and lists. A package adds `offering_identifier`, `store_price` (Play's formatted price) and `is_available`. `Tinker.packageFor(offering, identifier)` returns a package from the last loaded offerings, loading them if needed. `Tinker.customerInfoUpdates` can be collected before `configure`; it emits once configured.
+
 ## Tinker Pay
 
 Use `purchase` for digital goods and subscriptions in the app: Google Play requires its billing for them, and Tinker refuses Tinker Pay for digital products in native apps (`UseStoreBillingError`) unless the merchant allows it in Purchase rules. Use `pay` for what Play rules allow, such as physical goods and services. The SDK never routes between the two.
@@ -91,7 +97,7 @@ Use `purchase` for digital goods and subscriptions in the app: Google Play requi
 Tinker Pay needs a signed-in customer (`logIn` first; anonymous customers get `LoginRequiredError`).
 
 ```kotlin
-val methods = Tinker.paymentMethods("KES", country = "KE")      // wallets are left out
+val methods = Tinker.paymentMethods("KES", country = "KE")      // both optional; wallets are left out
 val mobileMoney = methods.first { it.method == "mobile_money" }
 when (val result = Tinker.pay(activity, pkg, mobileMoney, PaymentDetails(phone = "254712345678"))) {
     is PaymentResult.Success -> unlock(result.customerInfo)
@@ -123,7 +129,7 @@ All errors extend `TinkerError` and say what to do:
 
 If posting a purchase fails after payment, the purchase stays unacknowledged and is reported again the next time billing connects. Google refunds unacknowledged purchases after three days.
 
-Debug logging is on in debuggable builds and off otherwise; override with `configure(..., logLevel = LogLevel.DEBUG)`. Tokens are never logged.
+Debug logging is on in debuggable builds and off otherwise; override with `configure(..., logLevel = LogLevel.DEBUG)`; `LogLevel.ERROR` logs failures only. Tokens are never logged.
 
 ## Testing
 
