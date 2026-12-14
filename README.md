@@ -12,7 +12,7 @@ From Maven Central:
 repositories { google(); mavenCentral() }
 
 dependencies {
-    implementation("ke.co.tinker:payments-android:0.2.3")
+    implementation("ke.co.tinker:payments-android:0.2.4")
 }
 ```
 
@@ -22,7 +22,7 @@ Or from JitPack, which serves the same build:
 repositories { google(); mavenCentral(); maven("https://jitpack.io") }
 
 dependencies {
-    implementation("com.github.Tinker-Digital-Ltd:tinker-payments-android-sdk:0.2.3")
+    implementation("com.github.Tinker-Digital-Ltd:tinker-payments-android-sdk:0.2.4")
 }
 ```
 
