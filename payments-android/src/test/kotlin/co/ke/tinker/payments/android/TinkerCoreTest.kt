@@ -658,7 +658,7 @@ class TinkerCoreTest {
             fail()
         } catch (e: BillingUnavailableError) {
             assertEquals(BillingResponseCode.ERROR, e.responseCode)
-            assertTrue(e.message!!.contains("failed on purpose in the Tinker test store"))
+            assertEquals("The test purchase of Pro monthly was failed on purpose in the Tinker test store.", e.message)
             assertFalse(e.message!!.contains("Play Console"))
         }
         assertTrue(h.transport.requestsTo("POST client/purchases").isEmpty())

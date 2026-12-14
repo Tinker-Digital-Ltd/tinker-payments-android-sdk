@@ -381,7 +381,7 @@ internal class TinkerCore(
             TestChoice.CANCEL -> PurchaseResult.UserCancelled
             TestChoice.FAIL -> throw BillingUnavailableError(
                 BillingResponseCode.ERROR,
-                "The test purchase of ${pkg.product.id} was failed on purpose in the Tinker test store. Choose Purchase in the dialog to complete it.",
+                "The test purchase of ${pkg.product.name} was failed on purpose in the Tinker test store.",
             )
             TestChoice.PURCHASE -> {
                 val body = JSONObject().put("store", "TEST_STORE").put("presented_offering_id", pkg.offeringIdentifier)

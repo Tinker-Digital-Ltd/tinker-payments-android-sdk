@@ -41,7 +41,7 @@ class PaywallTest {
             assertEquals(listOf("monthly", "annual", "coins"), rows.map { it.id })
             assertEquals(PaywallRow("monthly", "Pro monthly", "KES 50.00", "per month"), rows[0])
             assertEquals("per year", rows[1].period)
-            assertEquals("Lifetime access", rows[2].period)
+            assertEquals("", rows[2].period)
         } finally {
             Locale.setDefault(saved)
         }
@@ -68,6 +68,17 @@ class PaywallTest {
         assertEquals("Access for 2 weeks", period(null, "P2W"))
         assertEquals("Access for 12 hours", period(null, "PT12H"))
         assertEquals("Lifetime access", period(null, "garbage"))
+        assertEquals("Lifetime access", period(null, null))
+    }
+
+    @Test
+    fun consumableWithoutAccessPeriodShowsThePriceAlone() = runTest {
+        val base = Harness(eagerScope(), key = "pk_test_abc").offering().packages.first { it.identifier == "web_only" }
+        fun period(type: String, access: String?) =
+            Package(base.identifier, null, base.product.copy(productType = type, accessPeriod = access), "default", null, "x", true).periodDescription()
+        assertEquals("", period("consumable", null))
+        assertEquals("Lifetime access", period("non_consumable", null))
+        assertEquals("Access for 7 days", period("consumable", "P7D"))
     }
 
     @Test

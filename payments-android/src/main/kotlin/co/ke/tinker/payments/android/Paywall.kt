@@ -122,6 +122,7 @@ internal fun Package.periodDescription(): String {
         val words = mapOf("weekly" to "week", "monthly" to "month", "quarterly" to "quarter", "semi-annual" to "6 months", "annual" to "year")
         return "per " + (words[billingPeriod] ?: billingPeriod)
     }
+    if (product.accessPeriod == null && product.productType == "consumable") return ""
     val match = product.accessPeriod?.let { ACCESS_PERIOD.matchEntire(it) } ?: return "Lifetime access"
     val (days, dayUnit, hours, hourUnit) = match.destructured
     val count = days.ifEmpty { hours }

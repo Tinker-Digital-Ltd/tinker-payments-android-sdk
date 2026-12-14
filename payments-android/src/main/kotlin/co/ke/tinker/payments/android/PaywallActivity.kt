@@ -61,15 +61,28 @@ internal class PaywallActivity : Activity() {
         column.addView(header)
         model.title?.let { column.addView(text(it, android.R.style.TextAppearance_Material_Headline).also { v -> v.setPadding(0, dp(16), 0, 0) }) }
         model.subtitle?.let { column.addView(text(it, android.R.style.TextAppearance_Material_Body1).also { v -> v.setPadding(0, dp(8), 0, 0) }) }
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            dividerDrawable = obtainStyledAttributes(intArrayOf(android.R.attr.listDivider)).let { a -> a.getDrawable(0).also { a.recycle() } }
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+            setPadding(0, dp(16), 0, 0)
+        }
         model.rows.forEach { row ->
-            column.addView(text(row.name, android.R.style.TextAppearance_Material_Subhead).also { it.setPadding(0, dp(24), 0, 0) })
-            column.addView(text("${row.price} ${row.period}", android.R.style.TextAppearance_Material_Body1))
+            val offer = "${row.price} ${row.period}".trim()
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(16), 0, dp(16))
+            }
+            box.addView(text(row.name, android.R.style.TextAppearance_Material_Subhead))
+            box.addView(text(offer, android.R.style.TextAppearance_Material_Body1))
             buyButtons[row.id] = Button(this).apply {
                 text = "Buy"
-                contentDescription = "Buy ${row.name}, ${row.price} ${row.period}"
+                contentDescription = "Buy ${row.name}, $offer"
                 setOnClickListener { model.buy(row.id) }
-            }.also { column.addView(it) }
+            }.also { box.addView(it) }
+            rows.addView(box)
         }
+        column.addView(rows)
         progress = ProgressBar(this).apply { contentDescription = "Working" }
         column.addView(progress)
         message = text("", android.R.style.TextAppearance_Material_Body1).apply {
@@ -77,12 +90,12 @@ internal class PaywallActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         column.addView(message)
-        restore = Button(this).apply {
+        restore = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
             text = "Restore purchases"
             contentDescription = "Restore purchases"
             setOnClickListener { model.restore() }
         }
-        column.addView(restore)
+        column.addView(restore, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
         if (Build.VERSION.SDK_INT >= 35) {
             column.setOnApplyWindowInsetsListener { view, insets ->
                 @Suppress("DEPRECATION")
