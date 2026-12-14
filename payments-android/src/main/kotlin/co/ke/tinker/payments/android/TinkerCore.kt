@@ -8,12 +8,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 /** How Play charges and times a switch between base plans. */
@@ -41,13 +45,28 @@ internal interface KeyValueStore {
     fun put(key: String, value: String?)
 }
 
+internal class FileStore(private val file: File) : KeyValueStore {
+    private val values = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+
+    @Synchronized
+    override fun get(key: String): String? = values.optString(key).ifEmpty { null }
+
+    @Synchronized
+    override fun put(key: String, value: String?) {
+        if (value == null) values.remove(key) else values.put(key, value)
+        val temp = File(file.path + ".tmp")
+        temp.writeText(values.toString())
+        temp.renameTo(file)
+    }
+}
+
 internal class TinkerCore(
-    publicKey: String,
+    private val publicKey: String,
     baseUrl: String?,
     sdkVersion: String,
     transport: HttpTransport,
     private val billing: BillingGateway,
-    page: PaymentPage,
+    private val page: PaymentPage,
     wallet: WalletGateway,
     private val testStore: TestStoreDialog,
     private val store: KeyValueStore,
@@ -61,8 +80,9 @@ internal class TinkerCore(
         store.get(TOKEN),
     )
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
-    val pay = TinkerPay(api, identity, page, wallet, transport, publicKey.startsWith("pk_test_"), ::customerInfo, ::accept)
-    private val testKey = publicKey.startsWith("pk_test_")
+    private val testMode = publicKey.startsWith("pk_test_")
+    val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load)
+    private var epoch = 0
     private val purchaseLock = Mutex()
     private var inFlight: CompletableDeferred<PurchaseUpdate>? = null
     private val reported = mutableSetOf<Pair<List<String>, List<String>>>()
@@ -71,10 +91,9 @@ internal class TinkerCore(
 
     init {
         billing.onPurchasesUpdated = ::handleUpdate
-        billing.onConnected = { scope.launch { syncUnacknowledged() } }
+        billing.onConnected = { scope.launch { syncUnacknowledged { billing.purchases() } } }
     }
 
-    /** Connects billing; every connection reports the purchases that are not acknowledged yet. */
     fun start() = billing.start()
 
     fun close() {
@@ -91,9 +110,11 @@ internal class TinkerCore(
         val previousProvider = identity.tokenProvider
         identity.token = customerToken
         identity.tokenProvider = provider
+        epoch++
         return try {
-            accept(api.call("POST", "client/login", JSONObject(), login = true)).also { store.put(TOKEN, identity.token) }
+            load("POST", "client/login", JSONObject(), login = true).also { store.put(TOKEN, identity.token) }
         } catch (e: Throwable) {
+            epoch++
             identity.token = previousToken
             identity.tokenProvider = previousProvider
             store.put(TOKEN, previousToken)
@@ -102,6 +123,7 @@ internal class TinkerCore(
     }
 
     fun logOut() {
+        epoch++
         identity.token = null
         identity.tokenProvider = null
         identity.anonymousId = newAnonymousId()
@@ -113,19 +135,46 @@ internal class TinkerCore(
     }
 
     suspend fun customerInfo(): CustomerInfo = try {
-        accept(api.call("GET", "client/customer"))
+        load("GET", "client/customer")
     } catch (e: NetworkError) {
         cachedInfo() ?: throw e
     }
 
-    suspend fun entitlement(identifier: String): EntitlementStatus =
-        parseEntitlement(api.call("GET", "client/entitlements/" + java.net.URLEncoder.encode(identifier, "UTF-8").replace("+", "%20")))
+    suspend fun entitlement(identifier: String): EntitlementStatus = try {
+        parseEntitlement(api.call("GET", "client/entitlements/" + encode(identifier)))
+    } catch (e: NetworkError) {
+        cachedInfo()?.let { cachedEntitlement(identifier, it) } ?: throw e
+    }
 
-    suspend fun isEntitled(identifier: String) = customerInfo().entitlements.active.containsKey(identifier)
+    suspend fun isEntitled(identifier: String) = entitlement(identifier).isActive
+
+    private fun cachedEntitlement(identifier: String, info: CustomerInfo): EntitlementStatus {
+        val status = info.entitlements.all[identifier]
+            ?: return EntitlementStatus(identifier, false, false, "NORMAL", null, null, null, null, null, null, null, null, false)
+        val end = listOfNotNull(status.expirationDate, status.gracePeriodExpirationDate).mapNotNull(::epochMillis).maxOrNull()
+        return if (status.isActive && (end == null || end > System.currentTimeMillis())) status else status.copy(isActive = false, willRenew = false)
+    }
+
+    private fun epochMillis(iso: String): Long? = runCatching {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }.parse(iso.take(19))?.time
+    }.getOrNull()
+
+    suspend fun presentPaywall(activity: Activity, returnUrl: String, offering: String?): CustomerInfo {
+        val token = identity.token ?: throw LoginRequiredError()
+        val query = listOfNotNull("pk" to publicKey, "token" to token, "return_url" to returnUrl, offering?.let { "offering" to it })
+            .joinToString("&") { "${it.first}=${encode(it.second)}" }
+        val session = page.open(activity, "$PAYWALL_URL?$query")
+        try {
+            session.returned.await()
+        } finally {
+            session.finish()
+        }
+        return customerInfo()
+    }
 
     suspend fun setAttributes(attributes: Map<String, String?>): CustomerInfo {
         val body = JSONObject().put("attributes", JSONObject().apply { attributes.forEach { (k, v) -> put(k, v ?: JSONObject.NULL) } })
-        return accept(api.call("POST", "client/attributes", body))
+        return load("POST", "client/attributes", body)
     }
 
     suspend fun offerings(): CustomerOfferings {
@@ -161,7 +210,7 @@ internal class TinkerCore(
         val product = pkg.product
         val storeProduct = product.playProductId?.let { play?.get(parsePlayId(product).first) }
         val offer = storeProduct?.let { pickOffer(it.offers, parsePlayId(product).second) }
-        if (testKey && storeProduct == null) {
+        if (testMode && storeProduct == null) {
             val price = String.format(Locale.ROOT, "%s %.2f", pkg.currency ?: product.currency, pkg.price ?: product.price)
             return Package(pkg.identifier, pkg.billingPeriod, product, offeringId, null, price, true)
         }
@@ -227,34 +276,37 @@ internal class TinkerCore(
         log("Test store used for ${pkg.product.id}")
         return when (testStore.ask(activity, pkg.product.name, pkg.formattedPrice.orEmpty())) {
             TestChoice.CANCEL -> PurchaseResult.UserCancelled
-            TestChoice.FAIL -> throw BillingUnavailableError(BillingResponseCode.ERROR)
+            TestChoice.FAIL -> throw BillingUnavailableError(
+                BillingResponseCode.ERROR,
+                "The test purchase of ${pkg.product.id} was failed on purpose in the Tinker test store. Choose Purchase in the dialog to complete it.",
+            )
             TestChoice.PURCHASE -> {
                 val body = JSONObject().put("store", "TEST_STORE").put("presented_offering_id", pkg.offeringIdentifier)
-                if (pkg.offeringIdentifier.isEmpty()) {
-                    body.put("product_id", pkg.product.id)
-                } else {
-                    body.put("offering", pkg.offeringIdentifier).put("package", pkg.identifier)
-                }
-                PurchaseResult.Success(accept(api.call("POST", "client/purchases", body)))
+                body.put("offering", pkg.offeringIdentifier).put("package", pkg.identifier)
+                PurchaseResult.Success(load("POST", "client/purchases", body))
             }
         }
     }
 
     suspend fun restorePurchases(): CustomerInfo {
-        val owned = try {
-            billing.purchases().filter { it.isPurchased }
+        val all = try {
+            billing.purchases()
         } catch (e: BillingUnavailableError) {
-            if (!testKey) throw e
+            if (!testMode) throw e
             emptyList()
         }
+        syncUnacknowledged { all }
+        val owned = all.filter { it.isPurchased }
         if (owned.isEmpty()) return customerInfo()
-        val entries = JSONArray()
-        owned.forEach { purchase ->
-            entries.put(
-                JSONObject().put("purchase_token", purchase.token).put("store_product_id", purchase.productIds.first()),
-            )
+        var info: CustomerInfo? = null
+        for (chunk in owned.chunked(RESTORE_CHUNK)) {
+            val entries = JSONArray()
+            chunk.forEach { purchase ->
+                entries.put(JSONObject().put("purchase_token", purchase.token).put("store_product_id", purchase.productIds.first()))
+            }
+            info = load("POST", "client/purchases/restore", JSONObject().put("store", STORE).put("purchases", entries))
         }
-        return accept(api.call("POST", "client/purchases/restore", JSONObject().put("store", STORE).put("purchases", entries)))
+        return info!!
     }
 
     private fun handleUpdate(update: PurchaseUpdate) {
@@ -266,9 +318,9 @@ internal class TinkerCore(
         if (update.responseCode == BillingResponseCode.OK) scope.launch { update.purchases.forEach { postQuietly(it) } }
     }
 
-    private suspend fun syncUnacknowledged() {
+    private suspend fun syncUnacknowledged(purchases: suspend () -> List<StorePurchase>) {
         try {
-            billing.purchases().filter { !it.isAcknowledged }.forEach { postQuietly(it) }
+            purchases().filter { !it.isAcknowledged }.forEach { postQuietly(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -278,13 +330,24 @@ internal class TinkerCore(
 
     private suspend fun postQuietly(purchase: StorePurchase) {
         if (!purchase.isPurchased && !purchase.isPending) return
-        try {
-            post(purchase, null, null)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logError("Posting purchase failed, will retry on next connection: ${e.message}")
+        val started = epoch
+        if (tryPost(purchase)) return
+        scope.launch {
+            for (wait in POST_RETRY_MS) {
+                delay(wait)
+                if (started != epoch || tryPost(purchase)) return@launch
+            }
         }
+    }
+
+    private suspend fun tryPost(purchase: StorePurchase): Boolean = try {
+        post(purchase, null, null)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logError("Posting purchase failed, will retry: ${e.message}")
+        false
     }
 
     private suspend fun post(purchase: StorePurchase, offeringId: String?, productId: String?) =
@@ -293,14 +356,17 @@ internal class TinkerCore(
     private suspend fun postPurchase(token: String, productId: String, offeringId: String?): CustomerInfo {
         val body = JSONObject().put("store", STORE).put("purchase_token", token).put("store_product_id", productId)
         offeringId?.let { body.put("presented_offering_id", it) }
-        return accept(api.call("POST", "client/purchases", body))
+        return load("POST", "client/purchases", body)
     }
 
     private fun cachedInfo(): CustomerInfo? =
         cached ?: store.get(CUSTOMER_INFO)?.let { runCatching { parseCustomerInfo(JSONObject(it)) }.getOrNull() }?.also { cached = it }
 
-    private suspend fun accept(data: JSONObject): CustomerInfo {
+    private suspend fun load(method: String, path: String, body: JSONObject? = null, login: Boolean = false): CustomerInfo {
+        val started = epoch
+        val data = api.call(method, path, body, login)
         val info = parseCustomerInfo(data)
+        if (started != epoch) return info
         cached = info
         store.put(CUSTOMER_INFO, data.toString())
         updates.emit(info)
@@ -316,6 +382,8 @@ internal class TinkerCore(
 
     private companion object {
         const val STORE = "PLAY_STORE"
+        const val RESTORE_CHUNK = 100
+        val POST_RETRY_MS = listOf(5_000L, 30_000L, 300_000L)
         const val ANONYMOUS_ID = "anonymous_id"
         const val TOKEN = "customer_token"
         const val CUSTOMER_INFO = "customer_info"

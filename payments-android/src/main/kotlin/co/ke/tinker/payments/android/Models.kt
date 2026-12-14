@@ -323,8 +323,6 @@ sealed interface PaymentResult {
 internal data class ClientPayment(
     val id: String,
     val type: String,
-    val nextActionType: String,
-    val nextActionUrl: String?,
     val entitlementIds: List<String>,
     val amount: String?,
     val currency: String?,
@@ -341,8 +339,6 @@ internal fun parsePaymentMethod(o: JSONObject) = PaymentMethod(
 internal fun parseClientPayment(o: JSONObject) = ClientPayment(
     o.getString("id"),
     o.getString("type"),
-    o.optJSONObject("next_action")?.getString("type") ?: "none",
-    o.optJSONObject("next_action")?.optString("url")?.takeIf { it.isNotEmpty() },
     o.optJSONArray("entitlement_ids")?.strings().orEmpty(),
     if (o.isNull("amount")) null else o.get("amount").toString(),
     if (o.isNull("currency")) null else o.getString("currency"),

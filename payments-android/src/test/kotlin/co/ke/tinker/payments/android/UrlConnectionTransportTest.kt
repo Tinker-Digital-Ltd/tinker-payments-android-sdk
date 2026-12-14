@@ -16,6 +16,7 @@ class UrlConnectionTransportTest {
             seenKey = exchange.requestHeaders.getFirst("X-Public-Key")
             seenBody = exchange.requestBody.readBytes().decodeToString()
             val body = fixture("error_mismatch.json").toByteArray()
+            exchange.responseHeaders.add("Retry-After", "7")
             exchange.sendResponseHeaders(400, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }
@@ -24,6 +25,7 @@ class UrlConnectionTransportTest {
             val url = "http://127.0.0.1:${server.address.port}/v1/client/purchases"
             val response = UrlConnectionTransport().execute(HttpRequest("POST", url, mapOf("X-Public-Key" to "pk_test_abc"), """{"a":1}"""))
             assertEquals(400, response.status)
+            assertEquals(7L, response.retryAfter)
             assertEquals("pk_test_abc", seenKey)
             assertEquals("""{"a":1}""", seenBody)
             assertEquals(true, response.body.contains("STORE_PRODUCT_MISMATCH"))

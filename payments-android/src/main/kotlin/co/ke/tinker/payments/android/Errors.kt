@@ -16,17 +16,24 @@ class PackageNotFoundError(val offering: String, val identifier: String) :
 /** The request did not reach Tinker (offline, DNS, timeout). Safe to retry. */
 class NetworkError(cause: Throwable) : TinkerError("Failed to communicate with Tinker API: ${cause.message}", cause)
 
-/** Tinker answered with an error. [code] is the backend error code, for example `STORE_PRODUCT_NOT_FOUND`. */
+/**
+ * Tinker answered with an error. [code] is the backend error code, for example `STORE_PRODUCT_NOT_FOUND`. The message says
+ * what to do for known codes and ends with the HTTP status, [code] and [requestId]; quote it to support.
+ * [retryAfter] is the `Retry-After` header in seconds.
+ */
 class ApiError(
     val httpStatus: Int,
     val code: String?,
     message: String,
     val requestId: String? = null,
-) : TinkerError(message)
+    val retryAfter: Long? = null,
+) : TinkerError(describe(httpStatus, code, message, requestId))
 
 /** Google Play Billing is not usable. [responseCode] is Play's `BillingResponseCode`. */
-class BillingUnavailableError(val responseCode: Int) :
-    TinkerError("Google Play Billing failed with ${billingCodeName(responseCode)} ($responseCode): ${billingAdvice(responseCode)}")
+class BillingUnavailableError(
+    val responseCode: Int,
+    message: String = "Google Play Billing failed with ${billingCodeName(responseCode)} ($responseCode): ${billingAdvice(responseCode)}",
+) : TinkerError(message)
 
 /** Play did not return the product, or the base plan has no offer. */
 class ProductUnavailableError(val productId: String) :
@@ -81,4 +88,25 @@ internal fun billingAdvice(code: Int) = when (code) {
     Code.ITEM_ALREADY_OWNED -> "The customer already owns this product. Call restorePurchases() to sync it."
     Code.ITEM_NOT_OWNED -> "The customer does not own this product."
     else -> "Unexpected Play error. Retry; if it persists check Play Console and the Play Store app."
+}
+
+private val API_HINTS = mapOf(
+    "INVALID_STORE_TRANSACTION" to "Tinker only accepts purchases Google Play reports as valid. Buy from a build installed from a Play testing track.",
+    "BUNDLE_ID_MISMATCH" to "The app's package name differs from the one saved for Google Play in Tinker.",
+    "STORE_PRODUCT_NOT_FOUND" to "Add this Play product ID (subscriptionId:basePlanId for a subscription) to a Tinker product's store product IDs.",
+    "STORE_PRODUCT_MISMATCH" to "The purchased product does not match the Tinker product. Check its store product ID and type.",
+    "STORE_NOT_CONFIGURED" to "Save the Google Play credentials for this app in the Tinker dashboard.",
+    "ACCOUNT_TOKEN_MISMATCH" to "The purchase was made for another Tinker customer. Check logIn and logOut calls.",
+    "TRANSACTION_ALREADY_CLAIMED" to "This purchase belongs to another customer. Call restorePurchases().",
+    "RECEIPT_ALREADY_IN_USE" to "This purchase belongs to another customer and your restore behavior keeps it there.",
+    "STORE_UNAVAILABLE" to "Google could not be reached or refused the saved credentials. Check the credentials; the purchase is sent again.",
+    "PAYMENT_METHOD_NOT_AVAILABLE" to "Call paymentMethods(currency, country) and pay with a method it lists.",
+    "STORE_BILLED_SUBSCRIPTION" to "This subscription is billed by Google Play. Call showManageSubscriptions().",
+    "RATE_LIMIT_EXCEEDED" to "Too many requests. Wait a minute and retry.",
+)
+
+private fun describe(status: Int, code: String?, message: String, requestId: String?): String {
+    val hint = code?.let(API_HINTS::get) ?: API_HINTS["RATE_LIMIT_EXCEEDED"].takeIf { status == 429 }
+    val detail = "(HTTP $status${code?.let { ", $it" }.orEmpty()}${requestId?.let { ", request ID $it" }.orEmpty()})"
+    return listOfNotNull(message, hint?.let { "To fix: $it" }, detail).joinToString(" ")
 }

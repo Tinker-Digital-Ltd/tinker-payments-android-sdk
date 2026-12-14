@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import java.io.File
 
 /**
  * Tinker Payments for Google Play Billing.
@@ -47,10 +48,12 @@ object Tinker {
         configuration.configure(publicKey, logError) {
             val log: (String) -> Unit = if (level == LogLevel.DEBUG) { message -> Log.d("Tinker", message) } else { _ -> }
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val prefs = app.getSharedPreferences("tinker_payments_$publicKey", Context.MODE_PRIVATE)
-            val store = object : KeyValueStore {
-                override fun get(key: String) = prefs.getString(key, null)
-                override fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
+            val name = "tinker_payments_$publicKey"
+            val store = FileStore(File(app.noBackupFilesDir, "$name.json"))
+            val old = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+            if (old.all.isNotEmpty()) {
+                old.all.forEach { (key, value) -> if (store.get(key) == null) store.put(key, value as? String) }
+                old.edit().clear().apply()
             }
             TinkerCore(
                 publicKey, baseUrl, BuildConfig.SDK_VERSION, UrlConnectionTransport(), PlayBillingGateway(app, scope, log), CustomTabPage(), GooglePayWallet(app), AlertTestStoreDialog(),
@@ -124,6 +127,15 @@ object Tinker {
         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(manageSubscriptionsUrl(pkg, activity.packageName))))
     }
 
+    /**
+     * Opens Tinker's hosted paywall for [offering] (the current offering when null) in a Custom Tab and returns the refreshed
+     * customer info when the customer comes back to the app. Needs [logIn]: the page identifies the customer by the token.
+     * [returnUrl] must be an `https` URL you control; the paywall sends the customer there after choosing a package, and it
+     * should open your app, for example through an app link. Purchases on the hosted paywall are paid through Tinker Pay.
+     */
+    suspend fun presentPaywall(activity: Activity, returnUrl: String, offering: String? = null): CustomerInfo =
+        core().presentPaywall(activity, returnUrl, offering)
+
     /** Sends the purchases Play lists for the Google account to Tinker. */
     suspend fun restorePurchases(): CustomerInfo = core().restorePurchases()
 
@@ -146,7 +158,6 @@ internal class Configuration(private val updates: MutableSharedFlow<CustomerInfo
 
     fun core(): TinkerCore = core ?: throw NotConfiguredError(error ?: "Tinker is not configured. Call Tinker.configure(context, publicKey) at app start.")
 
-    /** Same key: nothing. Another key: the old core is closed and a new one started. An invalid key is remembered, not thrown. */
     @Synchronized
     fun configure(publicKey: String, logError: (String) -> Unit, create: () -> TinkerCore) {
         if (publicKey == key && core != null) return

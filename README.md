@@ -43,16 +43,18 @@ Call `logIn` again at each app start, since tokens expire. Or pass a provider, w
 ```kotlin
 Tinker.logIn { myServer.fetchCustomerToken() }
 ```
- Call `logOut` before logging in another user. `Tinker.setAttributes(mapOf("plan_hint" to "annual"))` stores attributes on a customer that has a token.
+Call `logOut` before logging in another user. `Tinker.setAttributes(mapOf("plan_hint" to "annual"))` stores attributes on a customer that has a token.
 
 ## Reading access
 
 ```kotlin
 Tinker.customerInfo()          // last known value when offline
-Tinker.entitlement("pro")
+Tinker.entitlement("pro")      // offline: from the last known value, inactive once its expiry and grace period have passed
 Tinker.isEntitled("pro")
-Tinker.customerInfoUpdates     // Flow: also fires for renewals and purchases made outside purchase()
+Tinker.customerInfoUpdates     // Flow: also fires for purchases made outside purchase() and whenever customerInfo() changes
 ```
+
+Play renewals keep the same purchase token, so the SDK does not see them: a renewal shows on the next `customerInfo()` call. The token, anonymous ID and last known customer info are stored in the app's no-backup folder, so Auto Backup does not copy them to another device.
 
 ## Purchases
 
@@ -80,11 +82,11 @@ Tinker.purchase(activity, annualPackage, replacing = monthlyPackage, replacement
 val info = Tinker.restorePurchases()
 ```
 
-Sends the purchases Play lists for the signed-in Google account to Tinker.
+Sends the purchases Play lists for the signed-in Google account to Tinker, 100 per request, and reports any that are not acknowledged yet.
 
 ### Purchases completed outside the call
 
-The SDK listens for Play purchase updates and, each time it connects to Play, reports every purchase that is not acknowledged yet. This covers renewals, pending purchases that completed, and flows interrupted by an app kill or a failed network call.
+The SDK listens for Play purchase updates and, each time it connects to Play, reports every purchase that is not acknowledged yet. This covers pending purchases that completed and flows interrupted by an app kill or a failed network call. A post that fails is retried in the same session after about 5 s, 30 s and 5 min, until it succeeds or `logOut` is called. Renewals are not purchases to report: they show on the next `customerInfo()`.
 
 ## For bridges (Flutter, React Native)
 
@@ -117,6 +119,14 @@ Nothing to add in code or manifest: `Tinker.paymentMethods()` lists `google_pay`
 
 Setup is on the account side: Google Pay must be enabled on the connected Stripe account. A `pk_test_` Stripe key uses Google Pay's test environment (use a physical device with a Google account and a test card); production needs Google Pay production access for your app (Integration type: Gateway) in the [Google Pay & Wallet Console](https://pay.google.com/business/console). `apple_pay` is never listed on Android; passing it to `pay` throws `WalletNotSupportedError`.
 
+## Hosted paywall
+
+```kotlin
+val info = Tinker.presentPaywall(activity, returnUrl = "https://app.example.com/back", offering = "default")
+```
+
+Opens Tinker's hosted paywall (`https://tinkerpayments.com/paywall`) for the offering (the current one when `offering` is null) in a Custom Tab and returns the refreshed `CustomerInfo` when the customer comes back to the app. It needs `logIn` (the page identifies the customer by the token in the URL; anonymous customers get `LoginRequiredError`) and an `https` `returnUrl` you control, which should open your app, for example through an app link. Purchases on the hosted paywall are paid through Tinker Pay, not Google Play, so Play's rules for digital goods still apply to what you sell there.
+
 ## Errors
 
 All errors extend `TinkerError` and say what to do:
@@ -125,15 +135,16 @@ All errors extend `TinkerError` and say what to do:
 | --- | --- |
 | `NotConfiguredError` | `configure` was not called |
 | `NetworkError` | Tinker unreachable; safe to retry |
-| `ApiError` | Tinker refused: `httpStatus`, `code` (for example `STORE_PRODUCT_NOT_FOUND`), `message`, `requestId` |
+| `ApiError` | Tinker refused: `httpStatus`, `code` (for example `STORE_PRODUCT_NOT_FOUND`), `message` (with what to do, the HTTP status, code and request ID), `requestId`, `retryAfter` (seconds, from `Retry-After`) |
 | `BillingUnavailableError` | Play Billing failed: `responseCode` and an explanation |
 | `ProductUnavailableError` | Play did not return the product; names it and what to check |
 | `LoginRequiredError` | Tinker Pay was used without `logIn` |
 | `UseStoreBillingError` | Tinker refused Tinker Pay for a digital product in the app; use `purchase` |
 | `WalletNotSupportedError` | `apple_pay` was passed to `pay` |
+| `PackageNotFoundError` | `packageFor` found no package with this identifier in the offering |
 | `NothingToReplaceError` | `replacing` names a subscription the customer does not own |
 
-If posting a purchase fails after payment, the purchase stays unacknowledged and is reported again the next time billing connects. Google refunds unacknowledged purchases after three days.
+If posting a purchase fails after payment, the purchase stays unacknowledged and is retried in the same session and again the next time billing connects. Google refunds unacknowledged purchases after three days.
 
 ### Test store
 
@@ -149,7 +160,8 @@ Steps: create the products and base plans in Play Console and make them active, 
 
 ## Limits
 
-- Paywalls are not part of this version.
+- `presentPaywall` opens the hosted web paywall; there is no native paywall UI.
+- Play renewals are seen on the next `customerInfo()`, not pushed.
 - Purchases are made with the subscription's base-plan offer; promotional offers are not selected.
 - Dates in `CustomerInfo` are ISO-8601 strings.
 

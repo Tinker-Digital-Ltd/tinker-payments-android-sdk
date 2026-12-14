@@ -10,10 +10,9 @@ import java.net.URL
 
 internal class HttpRequest(val method: String, val url: String, val headers: Map<String, String>, val body: String?)
 
-internal class HttpResponse(val status: Int, val body: String)
+internal class HttpResponse(val status: Int, val body: String, val retryAfter: Long? = null)
 
 internal interface HttpTransport {
-    /** Throws [IOException] when the server cannot be reached. */
     suspend fun execute(request: HttpRequest): HttpResponse
 }
 
@@ -31,14 +30,14 @@ internal class UrlConnectionTransport : HttpTransport {
             }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            HttpResponse(status, stream?.use { it.readBytes().decodeToString() }.orEmpty())
+            HttpResponse(status, stream?.use { it.readBytes().decodeToString() }.orEmpty(), connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
         } finally {
             connection.disconnect()
         }
     }
 }
 
-internal class Reply(val status: Int, val data: JSONObject)
+internal class Reply(val status: Int, val data: JSONObject, val retryAfter: Long? = null)
 
 internal class Identity(var anonymousId: String, var token: String?, var tokenProvider: (suspend () -> String)? = null)
 
@@ -54,10 +53,6 @@ internal class ApiClient(
     suspend fun call(method: String, path: String, body: JSONObject? = null, login: Boolean = false): JSONObject =
         execute(method, path, body, login).data
 
-    /**
-     * Returns the envelope's `data` with the HTTP status. [login] sends the anonymous ID next to the token.
-     * An identified customer's 401 asks the token provider for a new token once and retries once.
-     */
     suspend fun execute(
         method: String,
         path: String,
@@ -93,7 +88,7 @@ internal class ApiClient(
             throw NetworkError(e)
         }
         log("$method $path -> ${response.status}")
-        return Reply(response.status, decode(response))
+        return Reply(response.status, decode(response), response.retryAfter)
     }
 
     private fun decode(response: HttpResponse): JSONObject {
@@ -109,6 +104,7 @@ internal class ApiClient(
                 error?.optString("code")?.takeIf { it.isNotEmpty() },
                 error?.optString("message")?.takeIf { it.isNotEmpty() } ?: json.optString("message", "Unknown error"),
                 json.optJSONObject("meta")?.optString("request_id")?.takeIf { it.isNotEmpty() },
+                response.retryAfter,
             )
         }
         return if (json.has("success")) json.optJSONObject("data") ?: JSONObject() else json

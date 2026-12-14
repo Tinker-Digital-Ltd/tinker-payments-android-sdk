@@ -17,7 +17,7 @@ internal class TinkerPay(
     private val transport: HttpTransport,
     private val testMode: Boolean,
     private val customerInfo: suspend () -> CustomerInfo,
-    private val acceptCustomer: suspend (JSONObject) -> CustomerInfo,
+    private val loadCustomer: suspend (String, String, JSONObject?) -> CustomerInfo,
 ) {
     private fun requireLogin() {
         if (identity.token == null) throw LoginRequiredError()
@@ -25,7 +25,7 @@ internal class TinkerPay(
 
     suspend fun paymentMethods(currency: String?, country: String?): List<PaymentMethod> {
         requireLogin()
-        val query = listOfNotNull(currency?.let { "currency=$it" }, country?.let { "country=$it" }).joinToString("&")
+        val query = listOfNotNull(currency?.let { "currency=${encode(it)}" }, country?.let { "country=${encode(it)}" }).joinToString("&")
         val methods = api.call("GET", "client/payment_methods" + if (query.isEmpty()) "" else "?$query").getJSONArray("methods")
         val all = List(methods.length()) { parsePaymentMethod(methods.getJSONObject(it)) }
         val googlePay = all.any { it.method == GOOGLE_PAY } && try {
@@ -85,8 +85,8 @@ internal class TinkerPay(
         val redirect = intent.optJSONObject("next_action")?.optJSONObject("redirect_to_url")?.text("url")
         return when {
             confirmed.first !in 200..299 -> PaymentResult.Failed(intent.errorCode())
-            status == "requires_action" && redirect != null -> settle(activity, payment.copy(nextActionType = "redirect", nextActionUrl = redirect))
-            status in CONFIRMED -> settle(activity, payment.copy(nextActionType = "await_customer", nextActionUrl = null))
+            status == "requires_action" && redirect != null -> settle(activity, payment.copy(nextAction = JSONObject().put("type", "redirect").put("url", redirect)))
+            status in CONFIRMED -> settle(activity, payment.copy(nextAction = JSONObject().put("type", "await_customer")))
             else -> PaymentResult.Failed(status)
         }
     }
@@ -118,21 +118,24 @@ internal class TinkerPay(
 
     suspend fun cancelSubscription(id: String): CustomerInfo {
         requireLogin()
-        return acceptCustomer(api.call("POST", "client/subscriptions/${encode(id)}/cancel", JSONObject()))
+        return loadCustomer("POST", "client/subscriptions/${encode(id)}/cancel", JSONObject())
     }
 
     private suspend fun start(body: JSONObject, key: String): JSONObject {
         for (attempt in 1..MAX_START_ATTEMPTS) {
+            var retryAfter: Long? = null
             try {
                 val reply = api.execute("POST", "client/payments", body, extraHeaders = mapOf("Idempotency-Key" to key))
                 if (reply.status != 202) return reply.data
+                retryAfter = reply.retryAfter
             } catch (e: NetworkError) {
                 if (attempt == MAX_START_ATTEMPTS) throw e
             } catch (e: ApiError) {
                 if (e.code == "USE_STORE_BILLING") throw UseStoreBillingError()
-                if (e.code != "INITIATION_UNAVAILABLE" || attempt == MAX_START_ATTEMPTS) throw e
+                if (e.httpStatus != 503 || attempt == MAX_START_ATTEMPTS) throw e
+                retryAfter = e.retryAfter
             }
-            delay(RETRY_MS)
+            delay(backoff(retryAfter))
         }
         throw ApiError(202, "PAYMENT_STILL_STARTING", "Tinker is still starting the payment. Check the customer's info before paying again.")
     }
@@ -144,18 +147,25 @@ internal class TinkerPay(
                 api.call("GET", route).getString("status")
             } catch (e: NetworkError) {
                 "pending"
+            } catch (e: ApiError) {
+                if (e.httpStatus != 429 && e.httpStatus < 500) throw e
+                e.retryAfter?.let { delay(it.coerceAtMost(MAX_RETRY_AFTER_S) * 1000) }
+                "pending"
             }
         }
+        val action = payment.nextAction
+        val actionType = action?.text("type")
+        val actionUrl = action?.text("url")
         val outcome = when {
-            payment.nextActionType == "redirect" && payment.nextActionUrl != null ->
-                page.open(activity, payment.nextActionUrl).let { session ->
+            actionType == "redirect" && actionUrl != null ->
+                page.open(activity, actionUrl).let { session ->
                     try {
                         watch(status, REDIRECT_WAIT_MS, session)
                     } finally {
                         session.finish()
                     }
                 }
-            payment.nextActionType == "await_customer" -> watch(status, AWAIT_WAIT_MS, null)
+            actionType == "await_customer" -> watch(status, AWAIT_WAIT_MS, null)
             else -> status().takeIf { it in FINAL }
         }
         return when {
@@ -193,11 +203,12 @@ internal class TinkerPay(
         return customerInfo()
     }
 
-    private fun encode(id: String) = java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+    private fun backoff(retryAfter: Long?) = maxOf(RETRY_MS, (retryAfter ?: 0).coerceAtMost(MAX_RETRY_AFTER_S) * 1000)
 
     private companion object {
         const val POLL_MS = 2_500L
         const val RETRY_MS = 1_000L
+        const val MAX_RETRY_AFTER_S = 30L
         const val REDIRECT_WAIT_MS = 10 * 60_000L
         const val AWAIT_WAIT_MS = 2 * 60_000L
         const val MAX_START_ATTEMPTS = 5
@@ -209,6 +220,8 @@ internal class TinkerPay(
         val FINAL = PAID + setOf("failed", "expired", "cancelled", "blocked", "refunded", "partially_refunded", "reversed")
     }
 }
+
+internal fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
 internal fun packageTarget(pkg: Package) = JSONObject().put("offering", pkg.offeringIdentifier).put("package", pkg.identifier)
 

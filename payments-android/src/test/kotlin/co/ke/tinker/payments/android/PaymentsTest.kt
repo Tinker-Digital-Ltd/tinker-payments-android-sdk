@@ -44,6 +44,55 @@ class PaymentsTest {
     }
 
     @Test
+    fun queryValuesArePercentEncoded() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("GET client/payment_methods?currency=K%26S&country=K%20E", 200, fixture("payment_methods_kes.json"))
+        assertEquals("mobile_money", h.core.pay.paymentMethods("K&S", "K E").single().method)
+    }
+
+    @Test
+    fun pollingKeepsGoingThroughRateLimitsAndServerErrors() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 201, fixture("payment_redirect.json"))
+        h.transport.on(statusRoute, 429, """{"success":false,"error":{"code":"RATE_LIMIT_EXCEEDED","message":"slow down"}}""", retryAfter = 3)
+        h.transport.then(statusRoute, 503, "")
+        h.transport.then(statusRoute, 200, success)
+        assertTrue(h.core.pay.pay(activity, target, checkout, PaymentDetails()) is PaymentResult.Success)
+        assertEquals(3, h.transport.requestsTo(statusRoute).size)
+    }
+
+    @Test
+    fun pollingStillFailsOnOtherClientErrors() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 201, fixture("payment_redirect.json"))
+        h.transport.on(statusRoute, 404, """{"success":false,"error":{"code":"PAYMENT_NOT_FOUND","message":"gone"}}""")
+        try {
+            h.core.pay.pay(activity, target, checkout, PaymentDetails())
+            fail()
+        } catch (e: ApiError) {
+            assertEquals("PAYMENT_NOT_FOUND", e.code)
+        }
+    }
+
+    @Test
+    fun startRetriesA503WithTheSameKeyButNotOtherErrors() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.transport.on("POST client/payments", 503, """{"success":false,"error":{"code":"INITIATION_UNAVAILABLE","message":"later"}}""", retryAfter = 2)
+        h.transport.then("POST client/payments", 201, fixture("payment_redirect.json"))
+        h.statuses(success)
+        assertTrue(h.core.pay.pay(activity, target, checkout, PaymentDetails()) is PaymentResult.Success)
+        assertEquals(1, h.transport.requestsTo("POST client/payments").map { it.headers["Idempotency-Key"] }.toSet().size)
+
+        h.transport.on("POST client/payments", 502, """{"success":false,"error":{"code":"X","message":"bad gateway"}}""")
+        try {
+            h.core.pay.pay(activity, target, checkout, PaymentDetails())
+            fail()
+        } catch (e: ApiError) {
+            assertEquals(502, e.httpStatus)
+        }
+    }
+
+    @Test
     fun googlePayIsListedOnlyWhenTheDeviceIsReady() = runTest {
         val h = loggedIn(Harness(eagerScope()))
         h.transport.on("GET client/payment_methods", 200, fixture("payment_methods_usd.json"))
@@ -59,6 +108,30 @@ class PaymentsTest {
         h.transport.on("GET client/payment_methods?country=KE", 200, fixture("payment_methods_kes.json"))
         assertEquals("mobile_money", h.core.pay.paymentMethods(null, null).single().method)
         assertEquals("mobile_money", h.core.pay.paymentMethods(null, "KE").single().method)
+    }
+
+    @Test
+    fun presentPaywallOpensTheHostedPaywallAndReturnsFreshInfo() = runTest {
+        val h = loggedIn(Harness(eagerScope()))
+        h.page.session.returned.complete(Unit)
+        val info = h.core.presentPaywall(activity, "https://app.example.com/back?a=1", "default offer")
+        assertEquals("user_42", info.externalCustomerId)
+        assertEquals(
+            "https://tinkerpayments.com/paywall?pk=pk_live_abc&token=tok-1&return_url=https%3A%2F%2Fapp.example.com%2Fback%3Fa%3D1&offering=default%20offer",
+            h.page.opened.single(),
+        )
+        assertEquals(1, h.page.session.finished)
+    }
+
+    @Test
+    fun presentPaywallNeedsALoggedInCustomer() = runTest {
+        val h = Harness(eagerScope())
+        try {
+            h.core.presentPaywall(activity, "https://app.example.com/back", null)
+            fail()
+        } catch (e: LoginRequiredError) {
+            assertTrue(h.page.opened.isEmpty())
+        }
     }
 
     @Test

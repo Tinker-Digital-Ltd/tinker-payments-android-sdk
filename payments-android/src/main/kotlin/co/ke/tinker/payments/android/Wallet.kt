@@ -28,7 +28,6 @@ internal interface WalletGateway {
 
     suspend fun isReady(test: Boolean, request: String): Boolean
 
-    /** The payment data JSON the customer approved, or null when the customer dismissed the sheet. */
     suspend fun load(activity: Activity, test: Boolean, request: String): String?
 }
 
@@ -104,7 +103,6 @@ internal class GooglePayWallet(private val context: Context) : WalletGateway {
     }
 }
 
-/** Transparent host for Google Pay's sheet, so a plain [Activity] needs no `onActivityResult`. */
 internal class WalletActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

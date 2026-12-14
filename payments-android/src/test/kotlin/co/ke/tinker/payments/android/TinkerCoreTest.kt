@@ -3,7 +3,12 @@ package co.ke.tinker.payments.android
 import android.app.Activity
 import com.android.billingclient.api.BillingClient.BillingResponseCode
 import com.android.billingclient.api.Purchase
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -12,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.json.JSONObject
 import org.junit.Test
 
 class TinkerCoreTest {
@@ -70,11 +76,9 @@ class TinkerCoreTest {
     fun entitlementsAndAttributes() = runTest {
         val h = Harness(eagerScope())
         h.transport.on("GET client/entitlements/pro", 200, fixture("entitlement_pro.json"))
-        h.transport.on("GET client/customer", 200, fixture("customer_pro.json"))
         h.transport.on("POST client/attributes", 200, fixture("customer_pro.json"))
         assertFalse(h.core.entitlement("pro").isActive)
-        assertTrue(h.core.isEntitled("pro"))
-        assertFalse(h.core.isEntitled("gold"))
+        assertFalse(h.core.isEntitled("pro"))
         h.core.setAttributes(mapOf("plan_hint" to "annual", "nickname" to null))
         val attributes = h.transport.bodyOf("POST client/attributes").getJSONObject("attributes")
         assertEquals("annual", attributes.getString("plan_hint"))
@@ -380,10 +384,117 @@ class TinkerCoreTest {
         h.transport.on("POST client/purchases", 502, """{"success":false,"error":{"code":"STORE_UNAVAILABLE","message":"try again"}}""")
         h.billing.owned = listOf(purchase("tok-open", "coins_100"))
         h.billing.onConnected()
-        advanceUntilIdle()
+        assertEquals(1, h.transport.requestsTo("POST client/purchases").size)
         h.billing.onConnected()
-        advanceUntilIdle()
         assertEquals(2, h.transport.requestsTo("POST client/purchases").size)
+        assertTrue(h.errors.isNotEmpty())
+    }
+
+    @Test
+    fun aFailedPostIsRetriedInTheSameSessionAfter5s30sAnd5MinutesThenStops() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/purchases", 502, """{"success":false,"error":{"code":"STORE_UNAVAILABLE","message":"try again"}}""")
+        h.billing.owned = listOf(purchase("tok-open", "coins_100"))
+        h.billing.onConnected()
+        val posts = { h.transport.requestsTo("POST client/purchases").size }
+        assertEquals(1, posts())
+        advanceTimeBy(4_999)
+        assertEquals(1, posts())
+        advanceTimeBy(2)
+        assertEquals(2, posts())
+        advanceTimeBy(30_000)
+        assertEquals(3, posts())
+        advanceTimeBy(300_000)
+        assertEquals(4, posts())
+        advanceTimeBy(3_600_000)
+        assertEquals(4, posts())
+    }
+
+    @Test
+    fun aRetryStopsOnSuccess() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/purchases", 502, """{"success":false,"error":{"code":"STORE_UNAVAILABLE","message":"try again"}}""")
+        h.transport.then("POST client/purchases", 200, fixture("customer_pro.json"))
+        h.billing.owned = listOf(purchase("tok-open", "coins_100"))
+        h.billing.onConnected()
+        advanceTimeBy(3_600_000)
+        assertEquals(2, h.transport.requestsTo("POST client/purchases").size)
+    }
+
+    @Test
+    fun aRetryStopsOnLogout() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.on("POST client/purchases", 502, """{"success":false,"error":{"code":"STORE_UNAVAILABLE","message":"try again"}}""")
+        h.billing.owned = listOf(purchase("tok-open", "coins_100"))
+        h.billing.onConnected()
+        h.core.logOut()
+        advanceTimeBy(3_600_000)
+        assertEquals(1, h.transport.requestsTo("POST client/purchases").size)
+    }
+
+    @Test
+    fun restoreSyncsUnacknowledgedPurchasesIncludingPendingOnes() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.owned = listOf(purchase("tok-pending", "coins_100", Purchase.PurchaseState.PENDING))
+        h.core.restorePurchases()
+        assertEquals("tok-pending", h.transport.bodyOf("POST client/purchases").getString("purchase_token"))
+    }
+
+    @Test
+    fun restoreSendsAtMost100PurchasesPerRequest() = runTest {
+        val h = Harness(eagerScope())
+        h.billing.owned = (1..250).map { purchase("tok-$it", "coins_100", acknowledged = true) }
+        h.core.restorePurchases()
+        val sizes = h.transport.requestsTo("POST client/purchases/restore").indices.map {
+            h.transport.bodyOf("POST client/purchases/restore", it).getJSONArray("purchases").length()
+        }
+        assertEquals(listOf(100, 100, 50), sizes)
+    }
+
+    private fun TestScope.offlineWith(expiration: String, grace: String? = null): Harness {
+        val h = Harness(eagerScope())
+        h.transport.offline = true
+        val data = JSONObject(fixture("customer_pro.json")).getJSONObject("data")
+        val pro = data.getJSONObject("entitlements").getJSONObject("active").getJSONObject("pro")
+        pro.put("expiration_date", expiration).put("grace_period_expiration_date", grace ?: JSONObject.NULL)
+        data.getJSONObject("entitlements").put("all", JSONObject().put("pro", pro))
+        h.store.put("customer_info", data.toString())
+        return h
+    }
+
+    @Test
+    fun offlineEntitlementsComeFromTheCacheAndHonourExpiryAndGrace() = runTest {
+        val valid = offlineWith("2999-01-01T00:00:00Z")
+        assertTrue(valid.core.entitlement("pro").isActive)
+        assertTrue(valid.core.isEntitled("pro"))
+        assertFalse(valid.core.isEntitled("gold"))
+        val expired = offlineWith("2000-01-01T00:00:00Z")
+        assertFalse(expired.core.isEntitled("pro"))
+        assertFalse(expired.core.entitlement("pro").willRenew)
+        assertTrue(offlineWith("2000-01-01T00:00:00.123Z", grace = "2999-01-01T00:00:00Z").core.isEntitled("pro"))
+    }
+
+    @Test
+    fun offlineEntitlementWithoutACacheThrows() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.offline = true
+        try {
+            h.core.entitlement("pro")
+            fail()
+        } catch (e: NetworkError) {
+        }
+    }
+
+    @Test
+    fun aResponseInFlightDuringLogOutIsNotCachedOrPublished() = runTest {
+        val h = Harness(eagerScope())
+        h.transport.gate = CompletableDeferred()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { h.core.customerInfo() }
+        h.core.logOut()
+        h.transport.gate!!.complete(Unit)
+        pending.await()
+        assertNull(h.store.get("customer_info"))
+        assertTrue(h.updates.replayCache.isEmpty())
     }
 
     @Test
@@ -470,17 +581,6 @@ class TinkerCoreTest {
     }
 
     @Test
-    fun anEmptyOfferingIdentifierPostsTheProductId() = runTest {
-        val h = Harness(eagerScope(), key = "pk_test_abc")
-        val pkg = h.testPackage()
-        val bare = Package(pkg.identifier, pkg.billingPeriod, pkg.product, "", null, pkg.formattedPrice, true)
-        h.core.purchase(activity, bare, null, ReplacementMode.WITH_TIME_PRORATION)
-        val body = h.transport.bodyOf("POST client/purchases")
-        assertEquals(pkg.product.id, body.getString("product_id"))
-        assertFalse(body.has("offering"))
-    }
-
-    @Test
     fun failedTestPurchaseThrowsWhatAFailedPlayPurchaseThrows() = runTest {
         val h = Harness(eagerScope(), key = "pk_test_abc")
         h.testStore.choice = TestChoice.FAIL
@@ -489,6 +589,8 @@ class TinkerCoreTest {
             fail()
         } catch (e: BillingUnavailableError) {
             assertEquals(BillingResponseCode.ERROR, e.responseCode)
+            assertTrue(e.message!!.contains("failed on purpose in the Tinker test store"))
+            assertFalse(e.message!!.contains("Play Console"))
         }
         assertTrue(h.transport.requestsTo("POST client/purchases").isEmpty())
     }

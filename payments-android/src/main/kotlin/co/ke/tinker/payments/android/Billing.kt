@@ -48,22 +48,17 @@ internal interface BillingGateway {
     var onPurchasesUpdated: (PurchaseUpdate) -> Unit
     var onConnected: () -> Unit
 
-    /** Connects to Play and invokes [onConnected] once connected. */
     fun start()
 
     fun stop()
 
-    /** Product details by plain Play product ID; IDs Play did not return are absent. */
     suspend fun products(subscriptionIds: List<String>, oneTimeIds: List<String>): Map<String, StoreProduct>
 
-    /** Opens the Play purchase sheet; returns the response code of the launch. The outcome arrives in [onPurchasesUpdated]. */
     suspend fun launch(activity: Activity, product: StoreProduct, offerToken: String?, accountId: String, replacement: Replacement?): Int
 
-    /** Subscriptions and one-time products the user currently owns. */
     suspend fun purchases(): List<StorePurchase>
 }
 
-/** `subscriptionId:basePlanId` into its parts; the base plan is null when the ID has none. */
 internal fun splitPlayId(id: String): Pair<String, String?> =
     id.substringBefore(':') to id.substringAfter(':', "").ifEmpty { null }
 

@@ -11,10 +11,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 
 internal interface PageSession {
-    /** Completes when the customer comes back to the app. */
     val returned: Deferred<Unit>
 
-    /** Brings the app back to the front if the customer has not returned, and stops watching. */
     fun finish()
 }
 

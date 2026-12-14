@@ -18,12 +18,14 @@ internal class FakeTransport : HttpTransport {
     var offline = false
     private val routes = mutableMapOf<String, ArrayDeque<HttpResponse>>()
 
-    fun on(route: String, status: Int, body: String) {
-        routes[route] = ArrayDeque(listOf(HttpResponse(status, body)))
+    var gate: CompletableDeferred<Unit>? = null
+
+    fun on(route: String, status: Int, body: String, retryAfter: Long? = null) {
+        routes[route] = ArrayDeque(listOf(HttpResponse(status, body, retryAfter)))
     }
 
-    fun then(route: String, status: Int, body: String) {
-        routes.getValue(route).addLast(HttpResponse(status, body))
+    fun then(route: String, status: Int, body: String, retryAfter: Long? = null) {
+        routes.getValue(route).addLast(HttpResponse(status, body, retryAfter))
     }
 
     fun requestsTo(route: String) = requests.filter { "${it.method} ${it.url.substringAfter("/v1/")}" == route }
@@ -37,6 +39,7 @@ internal class FakeTransport : HttpTransport {
         val queue = routes[key] ?: error("No route for $key")
         val response = if (queue.size > 1) queue.removeFirst() else queue.first()
         if (response.status == -1) throw IOException("connection lost")
+        gate?.await()
         return response
     }
 }

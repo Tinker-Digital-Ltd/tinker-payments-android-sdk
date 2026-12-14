@@ -78,7 +78,8 @@ class ApiClientTest {
         } catch (e: ApiError) {
             assertEquals(400, e.httpStatus)
             assertEquals("STORE_PRODUCT_MISMATCH", e.code)
-            assertEquals("The purchase is for another base plan", e.message)
+            assertTrue(e.message!!.startsWith("The purchase is for another base plan To fix:"))
+            assertTrue(e.message!!.endsWith("(HTTP 400, STORE_PRODUCT_MISMATCH, request ID req_9)"))
             assertEquals("req_9", e.requestId)
         }
     }
