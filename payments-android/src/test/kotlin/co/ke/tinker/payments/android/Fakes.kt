@@ -19,6 +19,7 @@ internal class FakeTransport : HttpTransport {
     private val routes = mutableMapOf<String, ArrayDeque<HttpResponse>>()
 
     var gate: CompletableDeferred<Unit>? = null
+    var date: Long? = null
 
     fun on(route: String, status: Int, body: String, retryAfter: Long? = null) {
         routes[route] = ArrayDeque(listOf(HttpResponse(status, body, retryAfter)))
@@ -40,7 +41,7 @@ internal class FakeTransport : HttpTransport {
         val response = if (queue.size > 1) queue.removeFirst() else queue.first()
         if (response.status == -1) throw IOException("connection lost")
         gate?.await()
-        return response
+        return HttpResponse(response.status, response.body, response.retryAfter, date)
     }
 }
 

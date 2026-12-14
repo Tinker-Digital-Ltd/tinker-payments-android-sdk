@@ -19,6 +19,9 @@ internal class TinkerPay(
     private val customerInfo: suspend () -> CustomerInfo,
     private val loadCustomer: suspend (String, String, JSONObject?) -> CustomerInfo,
 ) {
+    @Volatile
+    private var attempt: Pair<String, String>? = null
+
     private fun requireLogin() {
         if (identity.token == null) throw LoginRequiredError()
     }
@@ -47,16 +50,34 @@ internal class TinkerPay(
         val body = target.put("method", method.method)
         mapOf("phone" to details.phone, "email" to details.email, "name" to details.name, "country" to details.country)
             .forEach { (key, value) -> value?.let { body.put(key, it) } }
-        val payment = parseClientPayment(start(body, UUID.randomUUID().toString()))
-        return if (method.completes == "wallet") payWithWallet(activity, payment) else settle(activity, payment)
+        val fingerprint = body.toString()
+        val resumed = attempt?.takeIf { it.first == fingerprint }
+        val key = resumed?.second ?: UUID.randomUUID().toString()
+        attempt = null
+        try {
+            val payment = parseClientPayment(start(body, key))
+            return if (method.completes == "wallet") payWithWallet(activity, payment, resumed != null) else settle(activity, payment)
+        } catch (e: NetworkError) {
+            attempt = fingerprint to key
+            throw e
+        }
     }
 
-    private suspend fun payWithWallet(activity: Activity, payment: ClientPayment): PaymentResult {
+    private suspend fun payWithWallet(activity: Activity, payment: ClientPayment, resumed: Boolean): PaymentResult {
         val action = payment.nextAction
         val clientSecret = action?.text("client_secret")
         val key = action?.text("publishable_key")
         if (clientSecret == null || key == null || payment.amount == null || payment.currency == null) {
             throw ApiError(200, "WALLET_ACTION_MISSING", "Tinker did not return the data Google Pay needs. Check that Google Pay is enabled on the Stripe account.")
+        }
+        if (resumed) {
+            val intent = stripe(key, "payment_intents/${encode(clientSecret.substringBefore("_secret_"))}?client_secret=${encode(clientSecret)}", null).second
+            val status = intent.text("status")
+            val redirect = intent.optJSONObject("next_action")?.optJSONObject("redirect_to_url")?.text("url")
+            when {
+                status in CONFIRMED -> return settle(activity, payment.copy(nextAction = JSONObject().put("type", "await_customer")))
+                status == "requires_action" && redirect != null -> return settle(activity, payment.copy(nextAction = JSONObject().put("type", "redirect").put("url", redirect)))
+            }
         }
         val request = paymentDataRequest(
             key,
@@ -91,14 +112,14 @@ internal class TinkerPay(
         }
     }
 
-    private suspend fun stripe(key: String, path: String, fields: Map<String, String>): Pair<Int, JSONObject> {
+    private suspend fun stripe(key: String, path: String, fields: Map<String, String>?): Pair<Int, JSONObject> {
         val reply = try {
             transport.execute(
                 HttpRequest(
-                    "POST",
+                    if (fields == null) "GET" else "POST",
                     "https://api.stripe.com/v1/$path",
                     mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/x-www-form-urlencoded"),
-                    fields.entries.joinToString("&") { "${it.key}=${encode(it.value)}" },
+                    fields?.entries?.joinToString("&") { "${it.key}=${encode(it.value)}" },
                 ),
             )
         } catch (e: IOException) {

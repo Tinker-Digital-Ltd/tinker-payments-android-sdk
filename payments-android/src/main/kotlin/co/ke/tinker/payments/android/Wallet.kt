@@ -15,10 +15,13 @@ import com.google.android.gms.wallet.Wallet
 import com.google.android.gms.wallet.WalletConstants
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.Currency
 import kotlin.coroutines.resume
 
 internal class WalletFailure(val code: Int) : Exception("Google Pay failed with status $code")
@@ -64,12 +67,15 @@ internal fun paymentDataRequest(publishableKey: String, amount: String, currency
             "transactionInfo",
             JSONObject()
                 .put("totalPriceStatus", "FINAL")
-                .put("totalPrice", BigDecimal(amount).setScale(2, RoundingMode.HALF_UP).toPlainString())
+                .put("totalPrice", BigDecimal(amount).setScale(minorUnits(currency), RoundingMode.HALF_UP).toPlainString())
                 .put("currencyCode", currency)
                 .put("countryCode", country),
         )
         .toString()
 }
+
+internal fun minorUnits(currency: String): Int =
+    runCatching { Currency.getInstance(currency.uppercase()).defaultFractionDigits }.getOrDefault(2).takeIf { it >= 0 } ?: 2
 
 internal fun stripeTokenId(paymentData: String): String =
     JSONObject(JSONObject(paymentData).getJSONObject("paymentMethodData").getJSONObject("tokenizationData").getString("token")).getString("id")
@@ -89,23 +95,44 @@ internal class GooglePayWallet(private val context: Context) : WalletGateway {
             .addOnCompleteListener { cont.resume(it.isSuccessful && it.result == true) }
     }
 
-    override suspend fun load(activity: Activity, test: Boolean, request: String): String? {
+    override suspend fun load(activity: Activity, test: Boolean, request: String): String? = WalletActivity.relay.run {
+        activity.startActivity(
+            Intent(activity, WalletActivity::class.java).putExtra(WalletActivity.TEST, test).putExtra(WalletActivity.REQUEST, request),
+        )
+    }
+}
+
+internal class SheetRelay {
+    private val lock = Mutex()
+
+    @Volatile
+    private var pending: CompletableDeferred<String?>? = null
+
+    fun current() = pending
+
+    suspend fun run(start: () -> Unit): String? = lock.withLock {
         val result = CompletableDeferred<String?>()
-        WalletActivity.pending = result
+        pending = result
         try {
-            activity.startActivity(
-                Intent(activity, WalletActivity::class.java).putExtra(WalletActivity.TEST, test).putExtra(WalletActivity.REQUEST, request),
-            )
-            return result.await()
+            start()
+            result.await()
         } finally {
-            WalletActivity.pending = null
+            pending = null
         }
     }
 }
 
 internal class WalletActivity : Activity() {
+    private var mine: CompletableDeferred<String?>? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        mine = relay.current()
+        if (savedInstanceState != null) {
+            mine?.complete(null)
+            finish()
+            return
+        }
         val request = PaymentDataRequest.fromJson(intent.getStringExtra(REQUEST)!!)
         walletClient(this, intent.getBooleanExtra(TEST, false)).loadPaymentData(request).addOnCompleteListener {
             val error = it.exception
@@ -128,8 +155,13 @@ internal class WalletActivity : Activity() {
         }
     }
 
+    override fun onDestroy() {
+        mine?.complete(null)
+        super.onDestroy()
+    }
+
     private fun finishWith(settle: CompletableDeferred<String?>.() -> Unit) {
-        pending?.settle()
+        mine?.settle()
         finish()
     }
 
@@ -138,7 +170,6 @@ internal class WalletActivity : Activity() {
         const val REQUEST = "request"
         private const val SHEET = 7101
 
-        @Volatile
-        var pending: CompletableDeferred<String?>? = null
+        val relay = SheetRelay()
     }
 }

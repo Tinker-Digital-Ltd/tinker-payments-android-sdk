@@ -1,6 +1,8 @@
 package co.ke.tinker.payments.android
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
@@ -10,7 +12,7 @@ import java.net.URL
 
 internal class HttpRequest(val method: String, val url: String, val headers: Map<String, String>, val body: String?)
 
-internal class HttpResponse(val status: Int, val body: String, val retryAfter: Long? = null)
+internal class HttpResponse(val status: Int, val body: String, val retryAfter: Long? = null, val serverDate: Long? = null)
 
 internal interface HttpTransport {
     suspend fun execute(request: HttpRequest): HttpResponse
@@ -30,14 +32,14 @@ internal class UrlConnectionTransport : HttpTransport {
             }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            HttpResponse(status, stream?.use { it.readBytes().decodeToString() }.orEmpty(), connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
+            HttpResponse(status, stream?.use { it.readBytes().decodeToString() }.orEmpty(), connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull(), connection.date.takeIf { it > 0 })
         } finally {
             connection.disconnect()
         }
     }
 }
 
-internal class Reply(val status: Int, val data: JSONObject, val retryAfter: Long? = null)
+internal class Reply(val status: Int, val data: JSONObject, val retryAfter: Long? = null, val serverDate: Long? = null)
 
 internal class Identity(var anonymousId: String, var token: String?, var tokenProvider: (suspend () -> String)? = null)
 
@@ -50,6 +52,9 @@ internal class ApiClient(
     private val log: (String) -> Unit,
     private val onTokenRefreshed: (String) -> Unit = {},
 ) {
+    private val refreshLock = Mutex()
+    private var refreshed: Pair<String, String?>? = null
+
     suspend fun call(method: String, path: String, body: JSONObject? = null, login: Boolean = false): JSONObject =
         execute(method, path, body, login).data
 
@@ -66,10 +71,19 @@ internal class ApiClient(
         } catch (e: ApiError) {
             val provider = identity.tokenProvider
             if (e.httpStatus != 401 || sent == null || provider == null) throw e
-            val token = provider()
-            if (identity.token != sent || identity.tokenProvider !== provider) throw e
-            identity.token = token
-            onTokenRefreshed(token)
+            refreshLock.withLock {
+                val current = identity.token
+                when {
+                    current == sent -> {
+                        val token = provider()
+                        if (identity.token != sent || identity.tokenProvider !== provider) throw e
+                        identity.token = token
+                        refreshed = sent to token
+                        onTokenRefreshed(token)
+                    }
+                    refreshed != sent to current -> throw e
+                }
+            }
             send(method, path, body, login, extraHeaders)
         }
     }
@@ -92,7 +106,7 @@ internal class ApiClient(
             throw NetworkError(e)
         }
         log("$method $path -> ${response.status}")
-        return Reply(response.status, decode(response), response.retryAfter)
+        return Reply(response.status, decode(response), response.retryAfter, response.serverDate)
     }
 
     private fun decode(response: HttpResponse): JSONObject {

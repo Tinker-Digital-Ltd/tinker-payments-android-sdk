@@ -20,6 +20,9 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** How Play charges and times a switch between base plans. */
 enum class ReplacementMode(internal val value: Int) {
@@ -47,7 +50,10 @@ internal interface KeyValueStore {
 }
 
 internal class FileStore(private val file: File) : KeyValueStore {
-    private val values = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+    private val backup = File(file.path + ".bak")
+    private val fromFile = runCatching { JSONObject(file.readText()) }.getOrNull()
+    private val values = fromFile ?: runCatching { JSONObject(backup.readText()) }.getOrNull() ?: JSONObject()
+    private var fileIsGood = fromFile != null || !file.exists()
 
     @Synchronized
     override fun get(key: String): String? = values.optString(key).ifEmpty { null }
@@ -58,7 +64,8 @@ internal class FileStore(private val file: File) : KeyValueStore {
         runCatching {
             val temp = File(file.path + ".tmp")
             temp.writeText(values.toString())
-            temp.renameTo(file)
+            if (fileIsGood && file.exists()) file.renameTo(backup)
+            fileIsGood = temp.renameTo(file)
         }
     }
 }
@@ -85,19 +92,35 @@ internal class TinkerCore(
     private val api = ApiClient(resolveBaseUrl(publicKey, baseUrl), publicKey, sdkVersion, transport, identity, log) { store.put(TOKEN, it) }
     private val testMode = publicKey.startsWith("pk_test_")
     val pay = TinkerPay(api, identity, page, wallet, transport, testMode, ::customerInfo, ::load)
-    private var epoch = 0
+    private val epoch = AtomicInteger()
+    private val syncing = AtomicBoolean()
+    private val unposted = ConcurrentHashMap.newKeySet<String>()
     private val purchaseLock = Mutex()
+    @Volatile
     private var inFlight: Triple<String, CompletableDeferred<PurchaseUpdate>, Boolean>? = null
     private val reported = mutableSetOf<Pair<List<String>, List<String>>>()
+    @Volatile
     private var cached: CustomerInfo? = null
+    @Volatile
     private var lastOfferings: CustomerOfferings? = null
 
     init {
         billing.onPurchasesUpdated = ::handleUpdate
-        billing.onConnected = { scope.launch { syncUnacknowledged { billing.purchases() } } }
+        billing.onConnected = { resync() }
     }
 
     fun start() = billing.start()
+
+    fun resync() {
+        if (!syncing.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                syncUnacknowledged { billing.purchases() }
+            } finally {
+                syncing.set(false)
+            }
+        }
+    }
 
     fun close() {
         inFlight?.second?.complete(PurchaseUpdate(BillingResponseCode.SERVICE_DISCONNECTED, emptyList()))
@@ -114,23 +137,22 @@ internal class TinkerCore(
         val previousProvider = identity.tokenProvider
         identity.token = customerToken
         identity.tokenProvider = provider
-        epoch++
+        epoch.incrementAndGet()
         lastOfferings = null
         return try {
             load("POST", "client/login", JSONObject(), login = true).also { store.put(TOKEN, identity.token) }
         } catch (e: Throwable) {
-            epoch++
+            epoch.incrementAndGet()
             identity.token = previousToken
             identity.tokenProvider = previousProvider
             store.put(TOKEN, previousToken)
+            resync()
             throw e
-        } finally {
-            scope.launch { syncUnacknowledged { billing.purchases() } }
         }
     }
 
     fun logOut() {
-        epoch++
+        epoch.incrementAndGet()
         lastOfferings = null
         identity.token = null
         identity.tokenProvider = null
@@ -159,8 +181,10 @@ internal class TinkerCore(
     private fun cachedEntitlement(identifier: String, info: CustomerInfo): EntitlementStatus {
         val status = info.entitlements.all[identifier]
             ?: return EntitlementStatus(identifier, false, false, "NORMAL", null, null, null, null, null, null, null, null, false)
-        val end = listOfNotNull(status.expirationDate, status.gracePeriodExpirationDate).mapNotNull(::epochMillis).maxOrNull()
-        return if (status.isActive && (end == null || end > System.currentTimeMillis())) status else status.copy(isActive = false, willRenew = false)
+        val dates = listOfNotNull(status.expirationDate, status.gracePeriodExpirationDate).map(::epochMillis)
+        val now = maxOf(System.currentTimeMillis(), store.get(SERVER_TIME)?.toLongOrNull() ?: 0L)
+        val provable = null !in dates && dates.filterNotNull().let { it.isEmpty() || it.max() > now }
+        return if (status.isActive && provable) status else status.copy(isActive = false, willRenew = false)
     }
 
     private fun epochMillis(iso: String): Long? = runCatching {
@@ -186,7 +210,7 @@ internal class TinkerCore(
     }
 
     suspend fun offerings(): CustomerOfferings {
-        val started = epoch
+        val started = epoch.get()
         val raw = parseOfferings(api.call("GET", "client/offerings"))
         val products = raw.offerings.flatMap { it.packages }.map { it.product }.filter { it.playProductId != null }.distinctBy { it.playProductId }
         val subscriptionIds = products.filter { it.isSubscription }.map { parsePlayId(it).first }.distinct()
@@ -206,7 +230,7 @@ internal class TinkerCore(
             )
         }
         if (play != null) reportProducts(offerings.flatMap { it.packages })
-        return CustomerOfferings(raw.currentId, offerings, raw.experiment).also { if (started == epoch) lastOfferings = it }
+        return CustomerOfferings(raw.currentId, offerings, raw.experiment).also { if (started == epoch.get()) lastOfferings = it }
     }
 
     suspend fun packageFor(offering: String, identifier: String): Package {
@@ -234,7 +258,7 @@ internal class TinkerCore(
         val mapped = packages.filter { it.product.playProductId != null }
         val found = mapped.filter { it.isAvailable && !it.isTestStore }.map { it.product.playProductId!! }.distinct().sorted()
         val missing = mapped.filter { !it.isAvailable || it.isTestStore }.map { it.product.playProductId!! }.distinct().sorted()
-        if (found.isEmpty() && missing.isEmpty() || !reported.add(found to missing)) return
+        if (found.isEmpty() && missing.isEmpty() || !synchronized(reported) { reported.add(found to missing) }) return
         scope.launch {
             try {
                 val body = JSONObject().put("store", STORE).put("found", JSONArray(found)).put("missing", JSONArray(missing))
@@ -282,13 +306,17 @@ internal class TinkerCore(
                 }
                 val purchase = result.purchases.firstOrNull { sku in it.productIds && (it.isPurchased || it.isPending) }
                     ?: if (deferred) return@withLock PurchaseResult.Pending else throw BillingUnavailableError(BillingResponseCode.ERROR)
-                val started = epoch
+                val started = epoch.get()
                 val info = try {
                     post(purchase, pkg.offeringIdentifier, playId)
                 } catch (e: Exception) {
-                    retryLater(purchase, pkg.offeringIdentifier, playId, started)
+                    if (!isPermanent(e)) {
+                        unposted += purchase.token
+                        retryLater(purchase, pkg.offeringIdentifier, playId, started)
+                    }
                     throw e
                 }
+                unposted -= purchase.token
                 if (purchase.isPending) PurchaseResult.Pending else PurchaseResult.Success(info)
             } finally {
                 inFlight = null
@@ -323,10 +351,10 @@ internal class TinkerCore(
         val owned = all.filter { it.isPurchased }
         if (owned.isEmpty()) return customerInfo()
         var info: CustomerInfo? = null
-        for (chunk in owned.chunked(RESTORE_CHUNK)) {
+        for (chunk in owned.flatMap { purchase -> purchase.productIds.map { purchase.token to it } }.chunked(RESTORE_CHUNK)) {
             val entries = JSONArray()
-            chunk.forEach { purchase ->
-                entries.put(JSONObject().put("purchase_token", purchase.token).put("store_product_id", purchase.productIds.first()))
+            chunk.forEach { (token, productId) ->
+                entries.put(JSONObject().put("purchase_token", token).put("store_product_id", productId))
             }
             info = load("POST", "client/purchases/restore", JSONObject().put("store", STORE).put("purchases", entries))
         }
@@ -355,7 +383,7 @@ internal class TinkerCore(
 
     private suspend fun postQuietly(purchase: StorePurchase) {
         if (!purchase.isPurchased && !purchase.isPending) return
-        val started = epoch
+        val started = epoch.get()
         if (tryPost(purchase, null, null)) return
         retryLater(purchase, null, null, started)
     }
@@ -364,23 +392,35 @@ internal class TinkerCore(
         scope.launch {
             for (wait in POST_RETRY_MS) {
                 delay(wait)
-                if (started != epoch || tryPost(purchase, offeringId, productId)) return@launch
+                if (started != epoch.get() || tryPost(purchase, offeringId, productId)) return@launch
             }
         }
     }
 
     private suspend fun tryPost(purchase: StorePurchase, offeringId: String?, productId: String?): Boolean = try {
         post(purchase, offeringId, productId)
+        unposted -= purchase.token
         true
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        logError("Posting purchase failed, will retry: ${e.message}")
-        false
+        if (isPermanent(e)) {
+            logError("Posting purchase failed for good: ${e.message}")
+            unposted -= purchase.token
+            true
+        } else {
+            unposted += purchase.token
+            logError("Posting purchase failed, will retry: ${e.message}")
+            false
+        }
     }
 
-    private suspend fun post(purchase: StorePurchase, offeringId: String?, productId: String?) =
-        postPurchase(purchase.token, productId ?: purchase.productIds.first(), offeringId)
+    private fun isPermanent(e: Exception) = e is ApiError && e.httpStatus in 400..499 && e.httpStatus != 429 && e.httpStatus != 408
+
+    private suspend fun post(purchase: StorePurchase, offeringId: String?, productId: String?): CustomerInfo {
+        val ids = if (productId == null) purchase.productIds else listOf(productId) + purchase.productIds.filter { it != splitPlayId(productId).first }
+        return ids.map { postPurchase(purchase.token, it, offeringId.takeIf { _ -> it == productId }) }.last()
+    }
 
     private suspend fun postPurchase(token: String, productId: String, offeringId: String?): CustomerInfo {
         val body = JSONObject().put("store", STORE).put("purchase_token", token).put("store_product_id", productId)
@@ -392,13 +432,15 @@ internal class TinkerCore(
         cached ?: store.get(CUSTOMER_INFO)?.let { runCatching { parseCustomerInfo(JSONObject(it)) }.getOrNull() }?.also { cached = it }
 
     private suspend fun load(method: String, path: String, body: JSONObject? = null, login: Boolean = false): CustomerInfo {
-        val started = epoch
-        val data = api.call(method, path, body, login)
-        val info = parseCustomerInfo(data)
-        if (started != epoch) return info
+        val started = epoch.get()
+        val reply = api.execute(method, path, body, login)
+        val info = parseCustomerInfo(reply.data)
+        if (started != epoch.get()) return info
         cached = info
-        store.put(CUSTOMER_INFO, data.toString())
+        store.put(CUSTOMER_INFO, reply.data.toString())
+        reply.serverDate?.let { store.put(SERVER_TIME, maxOf(it, store.get(SERVER_TIME)?.toLongOrNull() ?: 0L).toString()) }
         updates.tryEmit(info)
+        if (path != "client/purchases" && unposted.isNotEmpty()) resync()
         return info
     }
 
@@ -416,5 +458,6 @@ internal class TinkerCore(
         const val ANONYMOUS_ID = "anonymous_id"
         const val TOKEN = "customer_token"
         const val CUSTOMER_INFO = "customer_info"
+        const val SERVER_TIME = "server_time"
     }
 }

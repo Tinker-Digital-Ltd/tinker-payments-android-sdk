@@ -25,7 +25,7 @@ internal class AlertTestStoreDialog : TestStoreDialog {
                     .setNegativeButton("Cancel") { _, _ -> if (continuation.isActive) continuation.resume(TestChoice.CANCEL) }
                     .setOnDismissListener { if (continuation.isActive) continuation.resume(TestChoice.CANCEL) }
                     .create()
-                continuation.invokeOnCancellation { dialog.dismiss() }
+                continuation.invokeOnCancellation { activity.runOnUiThread { dialog.dismiss() } }
                 dialog.show()
             }
         }

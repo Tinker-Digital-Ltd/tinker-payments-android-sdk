@@ -1,6 +1,9 @@
 package co.ke.tinker.payments.android
 
 import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import java.util.concurrent.atomic.AtomicBoolean
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -29,6 +32,8 @@ object Tinker {
 
     private val configuration = Configuration(updates)
 
+    private val hooked = AtomicBoolean()
+
     private fun core() = configuration.core()
 
     /**
@@ -46,6 +51,7 @@ object Tinker {
         val debuggable = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val level = logLevel ?: if (debuggable) LogLevel.DEBUG else LogLevel.OFF
         val logError: (String) -> Unit = if (level != LogLevel.OFF) { message -> Log.e("Tinker", message) } else { _ -> }
+        if (hooked.compareAndSet(false, true)) (app as? Application)?.registerActivityLifecycleCallbacks(Foreground { configuration.resync() })
         configuration.configure(publicKey, logError) {
             val log: (String) -> Unit = if (level == LogLevel.DEBUG) { message -> Log.d("Tinker", message) } else { _ -> }
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -152,10 +158,35 @@ internal fun manageSubscriptionsUrl(pkg: Package?, packageName: String): String 
     return "https://play.google.com/store/account/subscriptions?package=$packageName" + (sku?.let { "&sku=$it" } ?: "")
 }
 
+internal class Foreground(private val onForeground: () -> Unit) : Application.ActivityLifecycleCallbacks {
+    private var started = 0
+
+    override fun onActivityStarted(activity: Activity) {
+        if (started++ == 0) onForeground()
+    }
+
+    override fun onActivityStopped(activity: Activity) {
+        if (started > 0) started--
+    }
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityPaused(activity: Activity) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+    override fun onActivityDestroyed(activity: Activity) = Unit
+}
+
 internal class Configuration(private val updates: MutableSharedFlow<CustomerInfo>) {
+    @Volatile
     private var core: TinkerCore? = null
     private var key: String? = null
+
+    @Volatile
     private var error: String? = null
+
+    fun resync() {
+        core?.resync()
+    }
 
     fun core(): TinkerCore = core ?: throw NotConfiguredError(error ?: "Tinker is not configured. Call Tinker.configure(context, publicKey) at app start.")
 

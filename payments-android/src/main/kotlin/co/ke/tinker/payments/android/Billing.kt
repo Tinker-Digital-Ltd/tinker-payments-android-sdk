@@ -24,6 +24,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 internal class Offer(val basePlanId: String?, val offerId: String?, val token: String?, val formattedPrice: String?)
@@ -67,6 +69,15 @@ internal fun pickOffer(offers: List<Offer>, basePlanId: String?): Offer? {
     return matching.firstOrNull { it.offerId == null } ?: matching.firstOrNull()
 }
 
+internal suspend fun awaitSetup(timeoutMs: Long, start: (finished: (Int) -> Unit, disconnected: () -> Unit) -> Unit): Int =
+    withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { continuation ->
+            val done = AtomicBoolean()
+            val settle = { code: Int -> if (done.compareAndSet(false, true)) continuation.resume(code) }
+            start(settle) { settle(BillingResponseCode.SERVICE_DISCONNECTED) }
+        }
+    } ?: BillingResponseCode.SERVICE_TIMEOUT
+
 internal class PlayBillingGateway(
     context: Context,
     private val scope: CoroutineScope,
@@ -100,7 +111,7 @@ internal class PlayBillingGateway(
         reconnecting = scope.launch {
             var backoff = 1_000L
             while (isActive) {
-                val code = connect().responseCode
+                val code = connect()
                 if (code == BillingResponseCode.OK || code !in RETRYABLE) return@launch
                 delay(backoff)
                 backoff = minOf(backoff * 2, 60_000L)
@@ -108,18 +119,19 @@ internal class PlayBillingGateway(
         }
     }
 
-    private suspend fun connect(): BillingResult = connectLock.withLock {
-        if (client.isReady) return@withLock BillingResult.newBuilder().setResponseCode(BillingResponseCode.OK).build()
-        suspendCancellableCoroutine { continuation ->
+    private suspend fun connect(): Int = connectLock.withLock {
+        if (client.isReady) return@withLock BillingResponseCode.OK
+        awaitSetup(SETUP_TIMEOUT_MS) { finished, disconnected ->
             client.startConnection(object : BillingClientStateListener {
                 override fun onBillingSetupFinished(result: BillingResult) {
                     log("Billing connected: ${billingCodeName(result.responseCode)}")
                     if (result.responseCode == BillingResponseCode.OK) onConnected()
-                    if (continuation.isActive) continuation.resume(result)
+                    finished(result.responseCode)
                 }
 
                 override fun onBillingServiceDisconnected() {
                     log("Billing disconnected")
+                    disconnected()
                     reconnect()
                 }
             })
@@ -127,7 +139,7 @@ internal class PlayBillingGateway(
     }
 
     private suspend fun ready(): BillingClient {
-        val code = connect().responseCode
+        val code = connect()
         if (code != BillingResponseCode.OK) throw BillingUnavailableError(code)
         return client
     }
@@ -198,6 +210,7 @@ internal class PlayBillingGateway(
     }
 
     private companion object {
+        const val SETUP_TIMEOUT_MS = 30_000L
         val RETRYABLE = setOf(
             BillingResponseCode.SERVICE_UNAVAILABLE,
             BillingResponseCode.SERVICE_DISCONNECTED,

@@ -9,6 +9,7 @@ import android.os.Bundle
 import androidx.browser.customtabs.CustomTabsIntent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import java.lang.ref.WeakReference
 
 internal interface PageSession {
     val returned: Deferred<Unit>
@@ -24,14 +25,18 @@ internal class CustomTabPage : PaymentPage {
     override fun open(activity: Activity, url: String): PageSession {
         val returned = CompletableDeferred<Unit>()
         val application = activity.application
+        val screen = activity.javaClass
+        var current = WeakReference(activity)
         val callbacks = object : Application.ActivityLifecycleCallbacks {
             var left = false
             override fun onActivityPaused(a: Activity) {
-                if (a === activity) left = true
+                if (a.javaClass == screen) left = true
             }
 
             override fun onActivityResumed(a: Activity) {
-                if (a === activity && left) returned.complete(Unit)
+                if (a.javaClass != screen) return
+                current = WeakReference(a)
+                if (left) returned.complete(Unit)
             }
 
             override fun onActivityCreated(a: Activity, savedInstanceState: Bundle?) = Unit
@@ -54,11 +59,12 @@ internal class CustomTabPage : PaymentPage {
                 application.unregisterActivityLifecycleCallbacks(callbacks)
                 if (!returned.isCompleted) {
                     try {
-                        activity.startActivity(Intent(activity, activity.javaClass).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                        current.get()?.let { it.startActivity(Intent(it, screen).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
                     } catch (e: RuntimeException) {
                         // The system may refuse to start an activity from the background; the customer returns by hand.
                     }
                 }
+                current.clear()
             }
         }
     }
