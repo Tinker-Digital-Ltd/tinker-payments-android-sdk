@@ -142,6 +142,24 @@ class PurchaseCallbacksTest {
     }
 
     @Test
+    fun backToBackPendingAndCompletedCallbacksKeepTheOfferingAndBasePlan() = runTest {
+        val h = Harness(eagerScope())
+        val (target, _) = h.checkout()
+        val result = async { h.core.purchase(activity, target, null, ReplacementMode.WITH_TIME_PRORATION) }
+        runCurrent()
+        h.billing.onPurchasesUpdated(update(purchase("tok-p", "pro", pending)))
+        h.billing.onPurchasesUpdated(update(purchase("tok-p", "pro")))
+        advanceUntilIdle()
+        result.await()
+        val bodies = h.transport.requestsTo("POST client/purchases").indices.map { h.transport.bodyOf("POST client/purchases", it) }
+        assertTrue(bodies.isNotEmpty())
+        bodies.forEach {
+            assertEquals("pro:monthly", it.getString("store_product_id"))
+            assertEquals(target.offeringIdentifier, it.getString("presented_offering_id"))
+        }
+    }
+
+    @Test
     fun aCompletionBeforeThePendingPostStartsIsPostedOnce() = runTest {
         val h = Harness(eagerScope())
         val (target, _) = h.checkout()
