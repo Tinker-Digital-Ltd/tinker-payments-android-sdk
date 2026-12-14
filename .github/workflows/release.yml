@@ -80,7 +80,7 @@ jobs:
     needs: [check, jitpack]
     if: always() && needs.check.result == 'success' && (needs.jitpack.result == 'success' || needs.jitpack.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     environment: maven-central
     env:
       VERSION: ${{ needs.check.outputs.version }}
@@ -158,7 +158,7 @@ jobs:
           id=$(curl -fsS -m 300 -X POST -H "Authorization: Bearer $token" -F bundle=@central-bundle.zip \
             "$api/upload?name=payments-android-$VERSION&publishingType=AUTOMATIC")
           echo "Deployment $id"
-          for i in $(seq 1 60); do
+          for i in $(seq 1 180); do
             body=$(curl -fsS -m 60 -X POST -H "Authorization: Bearer $token" "$api/status?id=$id")
             state=$(jq -r .deploymentState <<< "$body")
             echo "Maven Central: $state"
